@@ -1,0 +1,12 @@
+telegram:
+  TELEGRAM_BOT_TOKEN: ""
+  TELEGRAM_CHAT_ID: "@transportlegalacts"
+  TELEGRAM_ADMIN_CHAT_ID: ""
+runtime:
+  POLL_INTERVAL_SECONDS: 900
+paths:
+  DATABASE_PATH: "data/bot.sqlite3"
+  DUMA_DATABASE_PATH: "data/duma.sqlite3"
+  DUMA_KEYWORDS_PATH: "keywords.txt"
+sources:
+  DUMA_LIST_URL: "https://sozd.duma.gov.ru/oz?b%5BClassOfTheObjectLawmakingId%5D=1&count_items=50"

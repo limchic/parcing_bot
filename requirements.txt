@@ -6,3 +6,4 @@ striprtf
 snowballstemmer
 python-dotenv
 tzdata
+PyYAML

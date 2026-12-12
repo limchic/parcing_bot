@@ -1,6 +1,6 @@
 import unittest
 
-from bot import Project, message
+from bot import Project, message, parse_listing
 from duma import Event, Keywords, Bill, notice
 
 
@@ -18,6 +18,17 @@ class FormattingTests(unittest.TestCase):
 
     def test_keywords_are_case_insensitive_and_inflected(self):
         self.assertIsNotNone(Keywords("транспорт\n").find("ТРАНСПОРТ"))
+
+    def test_listing_skips_row_without_card(self):
+        markup = """
+        <table><tr><th>ID</th><th>Дата публикации</th></tr>
+        <tr><td>06/25/07-26/00169667</td><td>12.12.2026</td></tr>
+        <tr><td>06/25/07-26/00169668</td><td>11.12.2026</td>
+            <td><a href="/projects/123">06/25/07-26/00169668</a></td></tr>
+        </table>
+        """
+        projects = parse_listing(markup, "https://regulation.gov.ru/projects/")
+        self.assertEqual([project.id for project in projects], ["06/25/07-26/00169668"])
 
 
 if __name__ == "__main__":

@@ -112,15 +112,15 @@ def parse_listing(markup, base):
             if link is None:
                 link = next(((url, title) for url, title in links
                              if url and title == values[0] and url != base), None)
-            if not (published and link):
-                raise ValueError(f"Не найдена дата публикации или карточка {identifier[0]}")
+            if not published or not link:
+                logging.warning("Строка проекта %s пропущена: не найдена дата публикации или карточка",
+                                identifier[0])
+                continue
             projects.append(Project(identifier[0], link[1], link[0], published.isoformat(),
                                     values[developer_column] if developer_column is not None else "",
                                     values[keywords_column] if keywords_column is not None else ""))
-        if projects or re.search(r"нет данных|ничего не найдено|проектов нет",
-                                 table.get_text(" ", strip=True), re.I):
-            return projects
-        raise ValueError("Таблица проектов пока пуста")
+        # Отдельные повреждённые строки не должны останавливать весь обход.
+        return projects
     raise ValueError("На портале не найдена таблица с датой публикации")
 
 
@@ -353,9 +353,9 @@ class Portal:
         response = await self.card_page.goto(project.url, wait_until="domcontentloaded")
         if response is None or not response.ok:
             raise RuntimeError(f"Карточка недоступна (HTTP {response.status if response else '?'})")
-        await self.card_page.locator("body").get_by_text(
-            re.compile(re.escape(project.id) + "|" + re.escape(project.title), re.I)
-        ).first.wait_for(timeout=30000)
+        # Портал иногда разбивает ID или название на несколько DOM-узлов.
+        # Достаточно дождаться body, а обязательные поля проверит enrich().
+        await self.card_page.locator("body").wait_for(state="attached", timeout=10000)
         # Allow dynamically loaded fields and document links to finish rendering.
         try:
             await self.card_page.wait_for_load_state("networkidle", timeout=5000)

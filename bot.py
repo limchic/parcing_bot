@@ -344,7 +344,7 @@ class Portal:
             raise RuntimeError(f"Карточка недоступна (HTTP {response.status if response else '?'})")
         await self.card_page.locator("body").get_by_text(
             re.compile(re.escape(project.id) + "|" + re.escape(project.title), re.I)
-        ).first.wait_for(timeout=15000)
+        ).first.wait_for(timeout=30000)
         # Allow dynamically loaded fields and document links to finish rendering.
         try:
             await self.card_page.wait_for_load_state("networkidle", timeout=5000)
@@ -438,7 +438,7 @@ async def send(request, token, chat, body, *, preview=False):
             f"https://api.telegram.org/bot{token}/sendMessage",
             data={"chat_id": chat, "text": body, "parse_mode": "HTML",
                   "link_preview_options": {"is_disabled": not preview}},
-            max_redirects=0, timeout=20000,
+            max_redirects=0, timeout=30000,
         )
     except Exception:
         raise TelegramError("Ошибка соединения с Telegram") from None

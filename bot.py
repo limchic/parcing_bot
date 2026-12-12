@@ -320,18 +320,29 @@ class Portal:
         projects = await self.wait_listing()
         previous_date = date.max
         seen_pages = set()
+        safe_cutoff = True
+        warned_order = False
         while projects:
             signature = tuple(project.id for project in projects)
             if signature in seen_pages:
                 raise RuntimeError("Портал повторил уже просмотренную страницу")
             seen_pages.add(signature)
             dates = [date.fromisoformat(project.published) for project in projects]
-            if dates != sorted(dates, reverse=True) or dates[0] > previous_date:
-                raise RuntimeError("Таблица должна быть отсортирована по дате публикации от новых к старым")
-            for project, published in zip(projects, dates):
+            page_ordered = dates == sorted(dates, reverse=True) and dates[0] <= previous_date
+            if not page_ordered:
+                safe_cutoff = False
+                if not warned_order:
+                    logging.warning("Порядок списка regulation.gov.ru нарушен; включён полный обход страниц")
+                    warned_order = True
+            projects = sorted(projects, key=lambda project: project.published, reverse=True)
+            for project in projects:
+                published = date.fromisoformat(project.published)
                 if published >= since:
                     yield project
-            if dates[-1] < since or not await self.next_page():
+            # При подтверждённой сортировке можно остановиться на старой странице.
+            # Если портал нарушил порядок, нужно пройти все страницы: последняя
+            # строка текущей страницы больше не доказывает, что новых записей нет.
+            if (safe_cutoff and dates[-1] < since) or not await self.next_page():
                 return
             previous_date = dates[-1]
             projects = await self.wait_listing(signature)

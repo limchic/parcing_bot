@@ -285,6 +285,11 @@ def notice(bill, event=None, reason="", previous=""):
     if bill.status and (not event or clean(bill.status) != clean(event.name)):
         lines.append(f"<b>Текущий статус:</b> {esc(bill.status, 290)}")
     lines.extend(["", f"🗄 Законопроект {convocation}-го созыва"])
+    if bill.attachments:
+        lines.append("")
+        lines.append("📎 Документы:")
+        for url, label in list(bill.attachments.items())[:5]:
+            lines.append(f'<a href="{html.escape(url, quote=True)}">{esc(label or "Скачать документ", 180)}</a>')
     if reason:
         lines.append(f"<b>Почему проект попал в подборку</b> — {esc(reason, 240)}")
     return "\n".join(lines)
@@ -448,6 +453,7 @@ class Watch:
                     number TEXT PRIMARY KEY, item TEXT NOT NULL, registered TEXT NOT NULL,
                     tracked INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT '', seen TEXT NOT NULL DEFAULT '[]',
+                    attempts INTEGER NOT NULL DEFAULT 0,
                     next_check TEXT DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS duma_outbox (
@@ -455,6 +461,9 @@ class Watch:
                     sent INTEGER NOT NULL DEFAULT 0, next_attempt TEXT NOT NULL DEFAULT ''
                 );
             """)
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(duma_bills)")}
+            if "attempts" not in columns:
+                self.db.execute("ALTER TABLE duma_bills ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
             self.db.execute("INSERT OR IGNORE INTO duma_meta VALUES ('start', ?)", (start.isoformat(),))
 
     def since(self, today):
@@ -484,7 +493,8 @@ class Watch:
 
     def delay(self, number, when):
         with self.db:
-            self.db.execute("UPDATE duma_bills SET next_check=? WHERE number=?", (when.isoformat(), number))
+            self.db.execute("UPDATE duma_bills SET next_check=?, attempts=attempts+1 WHERE number=?",
+                            (when.isoformat(), number))
 
     def exclude(self, number):
         with self.db:
@@ -507,7 +517,7 @@ class Watch:
                 notes.append(notice(bill, previous=row["status"]))
         seen = sorted(old | {event.key for event in bill.events})
         with self.db:
-            self.db.execute("UPDATE duma_bills SET tracked=1, reason=?, status=?, seen=?, next_check='' WHERE number=?",
+            self.db.execute("UPDATE duma_bills SET tracked=1, reason=?, status=?, seen=?, attempts=0, next_check='' WHERE number=?",
                             (reason, status, json.dumps(seen), bill.number))
             self.db.executemany("INSERT INTO duma_outbox (number, body) VALUES (?, ?)",
                                 ((bill.number, note) for note in notes))
@@ -559,7 +569,8 @@ async def check(portal, watch, keywords, sender):
                 watch.exclude(item.number)
         except Exception as error:
             failures += 1
-            watch.delay(item.number, now + timedelta(minutes=5))
+            delay = min(3600, 300 * (2 ** min(row["attempts"], 5)))
+            watch.delay(item.number, now + timedelta(seconds=delay))
             logging.warning("СОЗД № %s: %s", item.number, error)
     sent = 0
     while item := watch.pending(datetime.now(MOSCOW)):
@@ -577,25 +588,32 @@ async def check(portal, watch, keywords, sender):
 
 
 async def run(args):
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    import yaml
+    config_path = Path(os.getenv("CONFIG_PATH", Path(__file__).with_name("config.yaml")))
+    config = {}
+    if config_path.exists():
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    env = lambda name, section, default="": os.getenv(name, config.get(section, {}).get(name, default))
+    token = env("TELEGRAM_BOT_TOKEN", "telegram").strip()
+    chat = env("TELEGRAM_CHAT_ID", "telegram").strip()
+    admin_chat = env("TELEGRAM_ADMIN_CHAT_ID", "telegram").strip()
     if not args.dry_run and (not re.fullmatch(r"\d+:[\w-]+", token) or not chat):
         raise SystemExit("Задайте TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID.")
-    interval = int(os.getenv("POLL_INTERVAL_SECONDS", "300"))
+    interval = int(env("POLL_INTERVAL_SECONDS", "runtime", "300"))
     if interval < 30 or args.days < 1:
         raise SystemExit("Интервал должен быть от 30 секунд, --days от 1.")
-    keyword_path = Path(os.getenv("DUMA_KEYWORDS_PATH", Path(__file__).with_name("keywords.txt")))
+    keyword_path = Path(env("DUMA_KEYWORDS_PATH", "paths", str(Path(__file__).with_name("keywords.txt"))))
     keywords = Keywords(keyword_path.read_text(encoding="utf-8-sig"))
     path = ":memory:"
     if not args.dry_run:
-        path = Path(os.getenv("DUMA_DATABASE_PATH", "data/duma.sqlite3"))
+        path = Path(env("DUMA_DATABASE_PATH", "paths", "data/duma.sqlite3"))
         path.parent.mkdir(parents=True, exist_ok=True)
     watch = Watch(path, datetime.now(MOSCOW).date() - timedelta(days=args.days - 1))
     try:
         async with async_playwright() as playwright:
             browser = await playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None)
             context = await browser.new_context()
-            portal = DumaPortal(context, os.getenv("DUMA_LIST_URL") or LIST_URL)
+            portal = DumaPortal(context, env("DUMA_LIST_URL", "sources") or LIST_URL)
 
             async def sender(body):
                 if args.dry_run:
@@ -604,8 +622,15 @@ async def run(args):
                     await asyncio.sleep(1.1)
                     await send(context.request, token, chat, body, preview=True)
 
+            async def alert(failures):
+                if admin_chat and not args.dry_run:
+                    await send(context.request, token, admin_chat,
+                               f"⚠️ Ошибки проверки СОЗД: {failures}")
+
             while True:
                 failures = await check(portal, watch, keywords, sender)
+                if failures:
+                    await alert(failures)
                 if args.once or args.dry_run:
                     return int(bool(failures))
                 await asyncio.sleep(interval)
@@ -618,5 +643,8 @@ if __name__ == "__main__":
     parser.add_argument("--once", action="store_true", help="выполнить одну проверку")
     parser.add_argument("--dry-run", action="store_true", help="проверить без Telegram и постоянной базы")
     parser.add_argument("--days", type=int, default=1, help="глубина первой проверки в календарных днях")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    log_path = Path(os.getenv("LOG_PATH", "data/bot.log"))
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        handlers=[logging.StreamHandler(), logging.FileHandler(log_path, encoding="utf-8")])
     raise SystemExit(asyncio.run(run(parser.parse_args())))

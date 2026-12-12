@@ -490,17 +490,23 @@ async def cycle(portal, store, lookback, sender):
 
 
 async def run(args):
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    import yaml
+    config_path = Path(os.getenv("CONFIG_PATH", Path(__file__).with_name("config.yaml")))
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
+    config = config or {}
+    env = lambda name, section, default="": os.getenv(name, config.get(section, {}).get(name, default))
+    token = env("TELEGRAM_BOT_TOKEN", "telegram").strip()
+    chat = env("TELEGRAM_CHAT_ID", "telegram").strip()
+    admin_chat = env("TELEGRAM_ADMIN_CHAT_ID", "telegram").strip()
     if not args.dry_run and (not re.fullmatch(r"\d+:[\w-]+", token) or not chat):
         raise SystemExit("Задайте TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID.")
-    interval = int(os.getenv("POLL_INTERVAL_SECONDS", "300"))
+    interval = int(env("POLL_INTERVAL_SECONDS", "runtime", "300"))
     if interval < 30 or args.days < 1:
         raise SystemExit("Интервал должен быть от 30 секунд, --days от 1.")
     if args.dry_run:
         path = ":memory:"
     else:
-        path = Path(os.getenv("DATABASE_PATH", "data/bot.sqlite3"))
+        path = Path(env("DATABASE_PATH", "paths", "data/bot.sqlite3"))
         path.parent.mkdir(parents=True, exist_ok=True)
     store = Store(path, datetime.now(MOSCOW).date() - timedelta(days=args.days - 1))
     try:
@@ -516,9 +522,15 @@ async def run(args):
                 else:
                     await send(context.request, token, chat, body)
                     await asyncio.sleep(1.1)
+            async def alert(failures):
+                if admin_chat and not args.dry_run:
+                    await send(context.request, token, admin_chat,
+                               f"⚠️ Ошибки проверки regulation.gov.ru: {failures}")
             while True:
                 failures = await cycle(portal, store, 2, sender)
                 logging.info("Проверка завершена. Ошибок: %d", failures)
+                if failures:
+                    await alert(failures)
                 if args.once or args.dry_run:
                     return int(bool(failures))
                 await asyncio.sleep(interval)
@@ -531,6 +543,9 @@ if __name__ == "__main__":
     parser.add_argument("--once", action="store_true", help="выполнить одну проверку")
     parser.add_argument("--dry-run", action="store_true", help="вывести сообщения без отправки и записи в БД")
     parser.add_argument("--days", type=int, default=1, help="глубина первой проверки в календарных днях")
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    log_path = Path(os.getenv("LOG_PATH", "data/bot.log"))
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        handlers=[logging.StreamHandler(), logging.FileHandler(log_path, encoding="utf-8")])
     raise SystemExit(asyncio.run(run(parser.parse_args())))
 

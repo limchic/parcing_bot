@@ -1,0 +1,17 @@
+[Unit]
+Description=Transport legal acts Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/parcing_bot
+EnvironmentFile=/opt/parcing_bot/.env
+ExecStart=/opt/parcing_bot/.venv/bin/python /opt/parcing_bot/duma.py
+Restart=always
+RestartSec=15
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

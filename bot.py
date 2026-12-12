@@ -256,9 +256,10 @@ class Portal:
         '.mud-pagination-next-button, .ant-pagination-next, .p-paginator-next'
     )
 
-    def __init__(self, context, url):
+    def __init__(self, context, url, max_pages=20):
         self.context = context
         self.url = url
+        self.max_pages = max(1, max_pages)
         self.list_page = None
         self.card_page = None
 
@@ -322,7 +323,9 @@ class Portal:
         seen_pages = set()
         safe_cutoff = True
         warned_order = False
+        page_count = 0
         while projects:
+            page_count += 1
             signature = tuple(project.id for project in projects)
             if signature in seen_pages:
                 raise RuntimeError("Портал повторил уже просмотренную страницу")
@@ -339,6 +342,9 @@ class Portal:
                 published = date.fromisoformat(project.published)
                 if published >= since:
                     yield project
+            if page_count >= self.max_pages:
+                logging.warning("Достигнут лимит страниц regulation.gov.ru: %d", self.max_pages)
+                return
             # При подтверждённой сортировке можно остановиться на старой странице.
             # Если портал нарушил порядок, нужно пройти все страницы: последняя
             # строка текущей страницы больше не доказывает, что новых записей нет.
@@ -527,7 +533,8 @@ async def run(args):
                 args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
             )
             context = await browser.new_context()
-            portal = Portal(context, os.getenv("REGULATION_LIST_URL", PORTAL))
+            max_pages = int(env("REGULATION_MAX_PAGES", "sources", "20"))
+            portal = Portal(context, env("REGULATION_LIST_URL", "sources") or PORTAL, max_pages)
             async def sender(body):
                 if args.dry_run:
                     print(body, flush=True)

@@ -34,3 +34,7 @@ CHROMIUM_EXECUTABLE=/usr/bin/chromium .venv/bin/python duma.py --dry-run --days 
 Интервал задаётся `runtime.POLL_INTERVAL_SECONDS` и должен быть не меньше
 30 секунд. Для публикации нужны `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`;
 для критических уведомлений можно указать `TELEGRAM_ADMIN_CHAT_ID`.
+
+Если regulation.gov.ru нарушает сортировку списка, бот переходит в безопасный
+режим и проверяет до `REGULATION_MAX_PAGES` страниц за цикл (по умолчанию 20),
+чтобы не сканировать многолетний архив бесконечно.

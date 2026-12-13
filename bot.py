@@ -400,6 +400,23 @@ class Portal:
         markup = await self.list_page.content()
         return parse_listing(markup, self.list_page.url)
 
+    async def recreate_context(self, browser):
+        """Release the large listing page before processing project cards.
+
+        The regulation portal can leave a Chromium page/context unusable after
+        a long pagination run.  A fresh context is cheap here because the
+        portal is public and prevents one closed listing page from breaking all
+        subsequent card checks.
+        """
+        old_context = self.context
+        try:
+            await old_context.close()
+        except Exception:
+            pass
+        self.context = await browser.new_context()
+        self.list_page = None
+        self.card_page = None
+
     async def ensure_keywords_column(self):
         """Enable the portal's keyword column in the bot's own browser context."""
         markup = await self.list_page.content()
@@ -596,12 +613,22 @@ class Portal:
         logging.warning("В информации по этапу не найдена ссылка на текст проекта")
 
     async def match(self, project):
-        if self.card_page is None:
+        if self.card_page is None or self.card_page.is_closed():
             self.card_page = await self.context.new_page()
         debug = self.debug_id and project.id == self.debug_id
         last_error = None
         for attempt in range(5):
-            response = await self.card_page.goto(project.url, wait_until="domcontentloaded")
+            if self.card_page is None or self.card_page.is_closed():
+                self.card_page = await self.context.new_page()
+            try:
+                response = await self.card_page.goto(project.url, wait_until="domcontentloaded")
+            except Exception as error:
+                if "closed" not in str(error).casefold() or attempt >= 4:
+                    raise
+                self.card_page = None
+                logging.warning("Карточка %s: закрыта вкладка, повторная загрузка", project.id)
+                await asyncio.sleep(min(10, 3 * (attempt + 1)))
+                continue
             if response is None or not response.ok:
                 raise RuntimeError(f"Карточка недоступна (HTTP {response.status if response else '?'})")
             if debug:
@@ -761,7 +788,7 @@ async def send(request, token, chat, body, *, preview=False):
         await response.dispose()
 
 
-async def cycle(portal, store, lookback, sender, rescan_excluded=None):
+async def cycle(portal, store, lookback, sender, rescan_excluded=None, browser=None):
     today = datetime.now(MOSCOW).date()
     failures = 0
     try:
@@ -771,6 +798,12 @@ async def cycle(portal, store, lookback, sender, rescan_excluded=None):
     except Exception as error:
         failures += 1
         logging.warning("Ошибка просмотра списка: %s", error)
+    if browser is not None:
+        try:
+            await portal.recreate_context(browser)
+        except Exception as error:
+            failures += 1
+            logging.warning("Не удалось подготовить браузер для карточек: %s", error)
     if rescan_excluded is not None:
         store.requeue_excluded(rescan_excluded)
     for row in store.pending("new"):
@@ -825,6 +858,7 @@ async def run(args):
                 args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
             )
             context = await browser.new_context()
+            telegram_request = await playwright.request.new_context()
             max_pages = int(env("REGULATION_MAX_PAGES", "sources", "20"))
             debug_id = env("DEBUG_PROJECT_ID", "debug").strip()
             portal = Portal(context, env("REGULATION_LIST_URL", "sources") or PORTAL,
@@ -833,20 +867,24 @@ async def run(args):
                 if args.dry_run:
                     print(body, flush=True)
                 else:
-                    await send(context.request, token, chat, body)
+                    await send(telegram_request, token, chat, body)
                     await asyncio.sleep(1.1)
             async def alert(failures):
                 if admin_chat and not args.dry_run:
-                    await send(context.request, token, admin_chat,
+                    await send(telegram_request, token, admin_chat,
                                f"⚠️ Ошибки проверки regulation.gov.ru: {failures}")
-            while True:
-                failures = await cycle(portal, store, 2, sender, args.rescan_excluded)
-                logging.info("Проверка завершена. Ошибок: %d", failures)
-                if failures:
-                    await alert(failures)
-                if args.once or args.dry_run:
-                    return int(bool(failures))
-                await asyncio.sleep(interval)
+            try:
+                while True:
+                    failures = await cycle(portal, store, 2, sender, args.rescan_excluded, browser)
+                    logging.info("Проверка завершена. Ошибок: %d", failures)
+                    if failures:
+                        await alert(failures)
+                    if args.once or args.dry_run:
+                        return int(bool(failures))
+                    await asyncio.sleep(interval)
+            finally:
+                await telegram_request.dispose()
+                await browser.close()
     finally:
         store.db.close()
 

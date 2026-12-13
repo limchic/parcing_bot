@@ -383,7 +383,7 @@ class Portal:
             self.card_page = await self.context.new_page()
         debug = self.debug_id and project.id == self.debug_id
         last_error = None
-        for attempt in range(3):
+        for attempt in range(5):
             response = await self.card_page.goto(project.url, wait_until="domcontentloaded")
             if response is None or not response.ok:
                 raise RuntimeError(f"Карточка недоступна (HTTP {response.status if response else '?'})")
@@ -403,7 +403,7 @@ class Portal:
                 if attempt == 2:
                     raise
                 logging.warning("Карточка %s: повторная загрузка (%s)", project.id, error)
-                await asyncio.sleep(2)
+                await asyncio.sleep(5)
         else:
             raise last_error
         if debug:

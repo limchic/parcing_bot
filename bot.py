@@ -455,8 +455,16 @@ class Store:
                             (project.id, json.dumps(asdict(project), ensure_ascii=False)))
 
     def pending(self, status):
+        now = datetime.now(MOSCOW).isoformat()
+        debug_id = os.getenv("DEBUG_PROJECT_ID", "").strip()
+        if debug_id:
+            return self.db.execute(
+                "SELECT * FROM projects WHERE status = ? AND next_attempt <= ? "
+                "ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, rowid",
+                (status, now, debug_id),
+            ).fetchall()
         return self.db.execute("SELECT * FROM projects WHERE status = ? AND next_attempt <= ? ORDER BY rowid",
-                               (status, datetime.now(MOSCOW).isoformat())).fetchall()
+                               (status, now)).fetchall()
 
     def finish(self, identifier, status, body=None):
         with self.db:

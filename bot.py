@@ -372,6 +372,55 @@ class Portal:
         markup = await self.list_page.content()
         return parse_listing(markup, self.list_page.url)
 
+    async def ensure_keywords_column(self):
+        """Enable the portal's keyword column in the bot's own browser context."""
+        markup = await self.list_page.content()
+        soup = BeautifulSoup(markup, "html.parser")
+        headers = [clean(node.get_text(" ", strip=True)).casefold()
+                   for node in soup.select("th, [role=columnheader]")]
+        if any(header.startswith("ключевые слова") for header in headers):
+            return
+        settings = self.list_page.get_by_role("button", name=re.compile(r"настройки", re.I)).first
+        if not await settings.count():
+            settings = self.list_page.get_by_text("Настройки", exact=True).first
+        if not await settings.count():
+            logging.warning("Не удалось открыть настройки таблицы для колонки ключевых слов")
+            return
+        await settings.click()
+        option = self.list_page.get_by_text("Ключевые слова", exact=True).last
+        if not await option.count():
+            logging.warning("В настройках таблицы не найдена колонка ключевых слов")
+            return
+        selected = await option.evaluate(
+            """e => {
+                let node = e;
+                for (let i = 0; node && i < 5; i++, node = node.parentElement) {
+                    const cls = String(node.className || '');
+                    if (node.getAttribute('aria-selected') === 'true' ||
+                        node.getAttribute('data-selected') === 'true' ||
+                        /(?:selected|active|checked)/i.test(cls)) return true;
+                }
+                return false;
+            }"""
+        )
+        if not selected:
+            await option.click()
+        apply = self.list_page.get_by_role("button", name=re.compile(r"применить", re.I)).first
+        if await apply.count():
+            await apply.click()
+        else:
+            logging.warning("В настройках таблицы не найдена кнопка применения")
+            return
+        for _ in range(15):
+            markup = await self.list_page.content()
+            soup = BeautifulSoup(markup, "html.parser")
+            headers = [clean(node.get_text(" ", strip=True)).casefold()
+                       for node in soup.select("th, [role=columnheader]")]
+            if any(header.startswith("ключевые слова") for header in headers):
+                return
+            await asyncio.sleep(1)
+        logging.warning("Колонка ключевых слов не появилась после применения настроек")
+
     async def wait_listing(self, previous=None):
         for _ in range(45):
             try:
@@ -424,6 +473,8 @@ class Portal:
         if response is None or not response.ok:
             raise RuntimeError(f"Список проектов недоступен (HTTP {response.status if response else '?'})")
         projects = await self.wait_listing()
+        await self.ensure_keywords_column()
+        projects = await self.listing()
         previous_date = date.max
         seen_pages = set()
         safe_cutoff = True

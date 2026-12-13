@@ -46,7 +46,12 @@ DOCUMENT_LINK_LABEL = re.compile(
     r"описание проекта|заключение|материал(?:ы|а)?|скачать|файл|документ",
     re.I,
 )
-DOCUMENT_LINK_URL = re.compile(r"file|document|attachment|material|download", re.I)
+DOCUMENT_LINK_URL = re.compile(
+    r"/(?:files?|documents?|attachments?|downloads?)(?:/|$)|"
+    r"[?&](?:file|document|attachment|download)=",
+    re.I,
+)
+DOCUMENT_FILE = re.compile(r"\.(?:docx?|pdf|rtf|txt)(?:$|[?#\s])", re.I)
 SUMMARY_HEADING = re.compile(
     r"краткое содержание(?: проекта)?|аннотация|суть проекта|описание проекта|"
     r"обоснование необходимости|цели и задачи|предмет регулирования",
@@ -256,7 +261,9 @@ def keyword_items(value):
 
 def enrich(project, markup):
     soup = BeautifulSoup(markup, "html.parser")
-    body = soup.select_one("main, [role=main]") or soup.body or soup
+    # Диалог «Информация по этапу» обычно добавляется рядом с main, а не внутрь
+    # него. Берём весь body, иначе ссылка на текст проекта теряется.
+    body = soup.body or soup
     for node in body.select("script, style, nav, footer, header"):
         node.decompose()
     lines = body.get_text("\n", strip=True)
@@ -552,12 +559,15 @@ class Portal:
         """Open the current stage's information panel when project documents are hidden there."""
         def document_links(markup):
             soup = BeautifulSoup(markup, "html.parser")
+            body = soup.body or soup
+            for node in body.select("script, style, nav, footer, header"):
+                node.decompose()
             links = []
-            for node in soup.select("a[href], [role=link][href], [data-href], [data-url]"):
+            for node in body.select("a[href], [role=link][href], [data-href], [data-url]"):
                 href = node.get("href") or node.get("data-href") or node.get("data-url") or ""
                 label = clean(node.get_text(" ", strip=True)) or node.get("title", "")
                 url = same_origin(project.url, href)
-                if url and (ATTACHMENT.search(f"{href} {label}") or
+                if url and (DOCUMENT_FILE.search(f"{href} {label}") or
                             DOCUMENT_LINK_LABEL.search(label) or DOCUMENT_LINK_URL.search(href)):
                     links.append(url)
             return links

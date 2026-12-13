@@ -535,7 +535,17 @@ class Portal:
             # Портал иногда отдаёт неполную динамическую страницу с первого раза.
             await self.card_page.locator("body").wait_for(state="attached", timeout=10000)
             try:
-                await self.card_page.wait_for_load_state("networkidle", timeout=5000)
+                await self.card_page.wait_for_load_state("networkidle", timeout=8000)
+            except PlaywrightTimeout:
+                pass
+            try:
+                await self.card_page.wait_for_function(
+                    """([identifier, title]) => {
+                        const text = document.body?.innerText || '';
+                        return text.includes(identifier) || text.includes(title);
+                    }""",
+                    [project.id, project.title], timeout=15000,
+                )
             except PlaywrightTimeout:
                 pass
             try:
@@ -543,10 +553,10 @@ class Portal:
                 break
             except ValueError as error:
                 last_error = error
-                if attempt == 2:
+                if attempt >= 4:
                     raise
                 logging.warning("Карточка %s: повторная загрузка (%s)", project.id, error)
-                await asyncio.sleep(5)
+                await asyncio.sleep(min(10, 3 * (attempt + 1)))
         else:
             raise last_error
         if debug:

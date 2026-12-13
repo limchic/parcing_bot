@@ -49,3 +49,10 @@ CHROMIUM_EXECUTABLE=/usr/bin/chromium .venv/bin/python duma.py --dry-run --days 
 ```bash
 python bot.py --only-project 01/01/12-26/00173717 --once --days 5
 ```
+
+Если проект был исключён старой версией фильтра, его можно проверить заново
+один раз, не меняя обычную логику сервиса:
+
+```bash
+python bot.py --only-project 04/15/12-26/00173752 --rescan-excluded --once --days 5
+```

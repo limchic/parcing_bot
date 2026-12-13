@@ -41,6 +41,11 @@ TOPIC = re.compile(
     r"09\.02\.2007.{0,12}16)[\s‑–-]*ФЗ\b", re.I,
 )
 ATTACHMENT = re.compile(r"\.(?:docx?|pdf|rtf|txt)(?:$|[?#\s])|download|скачать", re.I)
+DOCUMENT_LINK_LABEL = re.compile(
+    r"текст(?:а| проекта)?|пояснительн(?:ая|ой) записка|аннотац|"
+    r"описание проекта|заключение|материал(?:ы|а)?|скачать|файл|документ",
+    re.I,
+)
 ATTACHMENT_LIMIT = 25 * 1024 * 1024
 
 
@@ -82,6 +87,7 @@ def same_origin(base, href):
 
 def parse_listing(markup, base):
     soup = BeautifulSoup(markup, "html.parser")
+    candidates = []
     for table in soup.select("table, [role=grid], [role=table]"):
         headers = [clean(cell.get_text(" ", strip=True)).lower()
                    for cell in table.select("th, [role=columnheader]")]
@@ -104,7 +110,12 @@ def parse_listing(markup, base):
                 if len(cells) == 1 and re.search(r"нет данных|ничего не найдено|проектов нет",
                                                   values[0], re.I):
                     continue
-                raise ValueError("В таблице обнаружена строка без ID проекта")
+                logging.warning("Строка списка без ID проекта пропущена")
+                continue
+            if published_column >= len(values):
+                logging.warning("Строка проекта %s пропущена: нет колонки даты публикации",
+                                identifier[0])
+                continue
             published = portal_date(values[published_column])
             links = [(same_origin(base, link["href"]), clean(link.get_text(" ", strip=True)))
                      for link in row.select("a[href]")]
@@ -118,16 +129,23 @@ def parse_listing(markup, base):
                                 identifier[0])
                 continue
             projects.append(Project(identifier[0], link[1], link[0], published.isoformat(),
-                                    values[developer_column] if developer_column is not None else "",
-                                    values[keywords_column] if keywords_column is not None else ""))
-        # Отдельные повреждённые строки не должны останавливать весь обход.
-        return projects
+                                    values[developer_column] if developer_column is not None and
+                                    developer_column < len(values) else "",
+                                    values[keywords_column] if keywords_column is not None and
+                                    keywords_column < len(values) else ""))
+        if projects:
+            candidates.append(projects)
+    if candidates:
+        # На портале встречаются скрытые дубли таблицы и виртуализированные строки.
+        # Берём вариант с наибольшим числом реально разобранных проектов.
+        return max(candidates, key=len)
     raise ValueError("На портале не найдена таблица с датой публикации")
 
 
 LABELS = {
     "developer": r"разработчик(?: проекта)?|орган государственной власти",
     "initiator": r"инициатор(?: проекта)?",
+    "keywords": r"ключевые слова?|ключевое слово",
     "status": r"(?:текущий )?статус(?: проекта)?|текущий этап|этап разработки",
     "deadline": r"(?:планируемая )?дата окончания (?:общественного |публичного )?обсуждения|"
                 r"(?:срок|окончание) (?:общественного |публичного )?обсуждения|"
@@ -213,8 +231,11 @@ def enrich(project, markup):
         href = link["href"]
         label = clean(link.get_text(" ", strip=True)) or link.get("title", "")
         url = same_origin(project.url, href)
-        if url and href and not href.startswith("#") and (
-                link.has_attr("download") or ATTACHMENT.search(f"{href} {label}")):
+        if (url and href and not href.startswith("#") and
+                url.rstrip("/") != project.url.rstrip("/") and (
+                    link.has_attr("download") or
+                    ATTACHMENT.search(f"{href} {label}") or
+                    DOCUMENT_LINK_LABEL.search(label))):
             attachments[url] = label
     for value in (project.developer, project.initiator):
         if value:
@@ -285,15 +306,16 @@ def message(project, reason=""):
              f"Разработчик: {esc(project.developer or 'не указан на портале')}"]
     if project.initiator:
         lines.append(f"Инициатор: {esc(project.initiator)}")
-    if project.keywords:
-        lines.extend(["", "🔑 <b>Ключевые слова:</b>"] +
-                     [f"• {esc(item, 240)}" for item in keyword_items(project.keywords)])
+    lines.extend(["", "🔑 <b>Ключевые слова:</b>"] +
+                 ([f"• {esc(item, 240)}" for item in keyword_items(project.keywords)] or
+                  ["не указаны на портале"]))
     lines.extend(["", f"Дата публикации: {display_date(project.published)}",
                   f"Текущий статус: {esc(project.status or 'не указан на портале')}"])
     if project.deadline:
         lines.append(f"Окончание обсуждения: {display_date(project.deadline)}")
-    if project.summary:
-        lines.extend(["", f"📝 <b>Кратко о проекте:</b>", esc(project.summary, 1200)])
+    lines.extend(["", f"📝 <b>Краткое описание:</b>",
+                  esc(project.summary, 1200) if project.summary else
+                  "не удалось извлечь из карточки или текста проекта"])
     lines.extend(["", f'<a href="{html.escape(project.url, quote=True)}">Карточка проекта</a>'])
     return "\n".join(lines)
 
@@ -446,8 +468,9 @@ class Portal:
         else:
             raise last_error
         if debug:
-            logging.warning("DEBUG поля %s: title=%r developer=%r keywords=%r",
-                            project.id, project.title, project.developer, project.keywords)
+            logging.warning("DEBUG поля %s: title=%r developer=%r keywords=%r summary=%r attachments=%d",
+                            project.id, project.title, project.developer, project.keywords,
+                            project.summary, len(attachments))
         reason = regulation_reason(project, card_text)
         failed = 0
         for url, label in attachments.items():
@@ -512,6 +535,15 @@ class Store:
             self.db.execute("INSERT OR IGNORE INTO projects (id, project, status) VALUES (?, ?, 'new')",
                             (project.id, json.dumps(asdict(project), ensure_ascii=False)))
 
+    def requeue_excluded(self, identifier=""):
+        query = "UPDATE projects SET status='new', message=NULL, next_attempt='', attempts=0 WHERE status='excluded'"
+        params = ()
+        if identifier and identifier != "*":
+            query += " AND id=?"
+            params = (identifier,)
+        with self.db:
+            self.db.execute(query, params)
+
     def pending(self, status):
         now = datetime.now(MOSCOW).isoformat()
         debug_id = os.getenv("DEBUG_PROJECT_ID", "").strip()
@@ -564,7 +596,7 @@ async def send(request, token, chat, body, *, preview=False):
         await response.dispose()
 
 
-async def cycle(portal, store, lookback, sender):
+async def cycle(portal, store, lookback, sender, rescan_excluded=None):
     today = datetime.now(MOSCOW).date()
     failures = 0
     try:
@@ -574,6 +606,8 @@ async def cycle(portal, store, lookback, sender):
     except Exception as error:
         failures += 1
         logging.warning("Ошибка просмотра списка: %s", error)
+    if rescan_excluded is not None:
+        store.requeue_excluded(rescan_excluded)
     for row in store.pending("new"):
         project = Project(**json.loads(row["project"]))
         try:
@@ -641,7 +675,7 @@ async def run(args):
                     await send(context.request, token, admin_chat,
                                f"⚠️ Ошибки проверки regulation.gov.ru: {failures}")
             while True:
-                failures = await cycle(portal, store, 2, sender)
+                failures = await cycle(portal, store, 2, sender, args.rescan_excluded)
                 logging.info("Проверка завершена. Ошибок: %d", failures)
                 if failures:
                     await alert(failures)
@@ -659,6 +693,8 @@ if __name__ == "__main__":
     parser.add_argument("--days", type=int, default=1, help="глубина первой проверки в календарных днях")
     parser.add_argument("--only-project", metavar="ID",
                         help="обработать и отправить только указанный ID проекта")
+    parser.add_argument("--rescan-excluded", metavar="ID", nargs="?", const="*",
+                        help="повторно проверить исключённые проекты; можно указать один ID")
     log_path = Path(os.getenv("LOG_PATH", "data/bot.log"))
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",

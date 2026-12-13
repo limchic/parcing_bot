@@ -11,7 +11,7 @@ class FormattingTests(unittest.TestCase):
                                 summary="Проект изменяет порядок предоставления услуги."), "транспорт")
         self.assertIn("Ключевые слова", value)
         self.assertIn("Росприроднадзор", value)
-        self.assertIn("Кратко о проекте", value)
+        self.assertIn("Краткое описание", value)
         self.assertNotIn("Почему проект попал в подборку", value)
         self.assertNotIn("Инициатор:", value)
 
@@ -34,6 +34,22 @@ class FormattingTests(unittest.TestCase):
         """
         projects = parse_listing(markup, "https://regulation.gov.ru/projects/")
         self.assertEqual([project.id for project in projects], ["06/25/07-26/00169668"])
+
+    def test_listing_reads_keywords_column(self):
+        markup = """
+        <table><tr><th>Наименование</th><th>Ключевые слова</th>
+        <th>Орган государственной власти</th><th>ID проекта</th><th>Дата публикации</th></tr>
+        <tr><td><a href="/projects/173752/">О внесении изменений в приказ ФАС России</a></td>
+        <td>железнодорожный транспорт • пассажирские перевозки</td><td>ФАС России</td>
+        <td>04/15/12-26/00173752</td><td>10 декабря 2026</td></tr></table>
+        """
+        project = parse_listing(markup, "https://regulation.gov.ru/projects/")[0]
+        self.assertEqual(project.keywords, "железнодорожный транспорт • пассажирские перевозки")
+
+    def test_regulation_matches_railway_topic_without_selected_developer(self):
+        project = Project("04/15/12-26/00173752", "Об индексации платы за услуги по использованию инфраструктуры железнодорожного транспорта",
+                          "https://example.test/p", "2026-12-10", developer="ФАС России")
+        self.assertIsNotNone(regulation_reason(project, ""))
 
     def test_regulation_matches_developer_without_topic(self):
         project = Project("01/01/12-26/00173717", "Постановление № 1838",

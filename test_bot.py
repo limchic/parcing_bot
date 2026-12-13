@@ -1,13 +1,18 @@
 import unittest
 
-from bot import Project, message, parse_listing, regulation_reason
+from bot import Project, current_history_status, message, parse_listing, regulation_reason
 from duma import Event, Keywords, Bill, notice
 
 
 class FormattingTests(unittest.TestCase):
     def test_regulation_optional_initiator_and_reason(self):
-        value = message(Project("01/01/26-26/12345", "Транспорт", "https://example.test/p", "2026-01-02"), "транспорт")
-        self.assertIn("Почему проект попал в подборку", value)
+        value = message(Project("01/01/26-26/12345", "Транспорт", "https://example.test/p", "2026-01-02",
+                                keywords="Росприроднадзор • экособор", status="Текущий этап",
+                                summary="Проект изменяет порядок предоставления услуги."), "транспорт")
+        self.assertIn("Ключевые слова", value)
+        self.assertIn("Росприроднадзор", value)
+        self.assertIn("Кратко о проекте", value)
+        self.assertNotIn("Почему проект попал в подборку", value)
         self.assertNotIn("Инициатор:", value)
 
     def test_duma_notice_contains_document_links_and_transition(self):
@@ -35,6 +40,13 @@ class FormattingTests(unittest.TestCase):
                           "https://example.test/p", "2026-12-09",
                           developer="Минтранс России")
         self.assertIn("разработчик: Минтранс России", regulation_reason(project, ""))
+
+    def test_current_history_status_uses_first_stage(self):
+        lines = ["История движения проекта", "Текущие этапы", "Этап",
+                 "Идёт независимая антикоррупционная экспертиза", "Исполнитель",
+                 "Иванова", "Этап", "Общественные обсуждения текста проекта"]
+        self.assertEqual(current_history_status(lines),
+                         "Идёт независимая антикоррупционная экспертиза")
 
 
 if __name__ == "__main__":

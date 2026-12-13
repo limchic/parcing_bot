@@ -55,6 +55,7 @@ class Project:
     initiator: str = ""
     status: str = ""
     deadline: str = ""
+    summary: str = ""
 
 
 def clean(value):
@@ -131,6 +132,7 @@ LABELS = {
     "deadline": r"(?:планируемая )?дата окончания (?:общественного |публичного )?обсуждения|"
                 r"(?:срок|окончание) (?:общественного |публичного )?обсуждения|"
                 r"публичное обсуждение до",
+    "summary": r"краткое содержание(?: проекта)?|аннотация|суть проекта|описание проекта",
 }
 
 
@@ -150,6 +152,36 @@ def field(soup, lines, expression):
     return clean(match[1]) if match else ""
 
 
+def current_history_status(lines):
+    start = next((index for index, line in enumerate(lines)
+                  if re.search(r"история движения проекта|текущие этапы", line, re.I)), None)
+    if start is None:
+        return ""
+    for index in range(start + 1, len(lines)):
+        if not re.fullmatch(r"этап", lines[index], re.I):
+            continue
+        for candidate in lines[index + 1:]:
+            if re.fullmatch(r"(?:этап|исполнитель|дата(?: последнего изменения)?)", candidate, re.I):
+                continue
+            if candidate:
+                return candidate
+    return ""
+
+
+def short_summary(text, limit=700):
+    text = clean(text)
+    if not text:
+        return ""
+    sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
+    result = " ".join(sentences[:2]) if sentences else text
+    return result[:limit].rstrip() + ("…" if len(result) > limit else "")
+
+
+def keyword_items(value):
+    return [item for item in (clean(part).lstrip("•·▪- ")
+                              for part in re.split(r"[•·▪;|]+", value or "")) if item]
+
+
 def enrich(project, markup):
     soup = BeautifulSoup(markup, "html.parser")
     body = soup.select_one("main, [role=main]") or soup.body or soup
@@ -167,6 +199,9 @@ def enrich(project, markup):
                     project.deadline = value.isoformat()
             else:
                 setattr(project, key, value)
+    if history_status := current_history_status(body.get_text("\n", strip=True).splitlines()):
+        project.status = history_status
+    project.summary = short_summary(project.summary)
     if not project.deadline:
         period = re.search(
             r"(?:период|срок)\s+(?:общественного |публичного )?обсуждения"
@@ -239,23 +274,27 @@ def extract_document(data, filename):
     raise ValueError("Неизвестный формат вложения")
 
 
-def message(project, reason):
+def message(project, reason=""):
     def esc(value, limit=300):
         return html.escape(value[:limit] + ("…" if len(value) > limit else ""))
     def display_date(value):
         return date.fromisoformat(value).strftime("%d.%m.%Y")
 
-    lines = [f"<b>{esc(project.title, 700)}</b>",
+    lines = [f"⚡ <b>{esc(project.title, 700)}</b>", "",
              f"ID проекта: {esc(project.id)}",
              f"Разработчик: {esc(project.developer or 'не указан на портале')}"]
     if project.initiator:
         lines.append(f"Инициатор: {esc(project.initiator)}")
-    lines.extend([f"Дата публикации: {display_date(project.published)}",
+    if project.keywords:
+        lines.extend(["", "🔑 <b>Ключевые слова:</b>"] +
+                     [f"• {esc(item, 240)}" for item in keyword_items(project.keywords)])
+    lines.extend(["", f"Дата публикации: {display_date(project.published)}",
                   f"Текущий статус: {esc(project.status or 'не указан на портале')}"])
     if project.deadline:
         lines.append(f"Окончание обсуждения: {display_date(project.deadline)}")
-    lines.extend([f'<a href="{html.escape(project.url, quote=True)}">Карточка проекта</a>',
-                  f"<b>Почему проект попал в подборку</b> — {esc(reason)}"])
+    if project.summary:
+        lines.extend(["", f"📝 <b>Кратко о проекте:</b>", esc(project.summary, 1200)])
+    lines.extend(["", f'<a href="{html.escape(project.url, quote=True)}">Карточка проекта</a>'])
     return "\n".join(lines)
 
 
@@ -410,10 +449,6 @@ class Portal:
             logging.warning("DEBUG поля %s: title=%r developer=%r keywords=%r",
                             project.id, project.title, project.developer, project.keywords)
         reason = regulation_reason(project, card_text)
-        if reason:
-            if debug:
-                logging.warning("DEBUG проект %s совпал: %s", project.id, reason)
-            return reason
         failed = 0
         for url, label in attachments.items():
             try:
@@ -428,13 +463,19 @@ class Portal:
                     document = await asyncio.to_thread(extract_document, data, url + " " + label)
                     if not document.strip():
                         raise ValueError("В документе нет текстового слоя")
-                    if reason := evidence(document):
-                        return reason
+                    if not project.summary:
+                        project.summary = short_summary(document)
+                    if not reason and (document_reason := evidence(document)):
+                        reason = document_reason
                 finally:
                     await response.dispose()
             except Exception as error:
                 failed += 1
                 logging.warning("Вложение проекта %s: %s", project.id, type(error).__name__)
+        if reason:
+            if debug:
+                logging.warning("DEBUG проект %s совпал: %s", project.id, reason)
+            return reason
         if failed:
             raise RuntimeError(f"Не проверено вложений: {failed}")
         if debug:

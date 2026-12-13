@@ -1,6 +1,6 @@
 import unittest
 
-from bot import Project, message, parse_listing
+from bot import Project, message, parse_listing, regulation_reason
 from duma import Event, Keywords, Bill, notice
 
 
@@ -29,6 +29,12 @@ class FormattingTests(unittest.TestCase):
         """
         projects = parse_listing(markup, "https://regulation.gov.ru/projects/")
         self.assertEqual([project.id for project in projects], ["06/25/07-26/00169668"])
+
+    def test_regulation_matches_developer_without_topic(self):
+        project = Project("01/01/12-26/00173717", "Постановление № 1838",
+                          "https://example.test/p", "2026-12-09",
+                          developer="Минтранс России")
+        self.assertIn("разработчик: Минтранс России", regulation_reason(project, ""))
 
 
 if __name__ == "__main__":

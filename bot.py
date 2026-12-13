@@ -197,6 +197,17 @@ def evidence(text):
     return ("…" if left else "") + text[left:right].strip() + ("…" if right < len(text) else "")
 
 
+def regulation_reason(project, card_text):
+    """Return a selection reason when either the developer or topic matches."""
+    developer = MINISTRY.search(project.developer or "")
+    topic = evidence(" ".join((project.title, project.keywords))) or evidence(card_text)
+    if developer and topic:
+        return f"разработчик: {clean(project.developer)}; {topic}"
+    if developer:
+        return f"разработчик: {clean(project.developer)}"
+    return topic
+
+
 def extract_document(data, filename):
     filename = filename.lower()
     if data.startswith(b"%PDF"):
@@ -381,11 +392,7 @@ class Portal:
         if debug:
             logging.warning("DEBUG поля %s: title=%r developer=%r keywords=%r",
                             project.id, project.title, project.developer, project.keywords)
-        if not MINISTRY.search(project.initiator or project.developer):
-            if debug:
-                logging.warning("DEBUG проект %s исключён: разработчик не входит в фильтр", project.id)
-            return None
-        reason = evidence(" ".join((project.title, project.keywords))) or evidence(card_text)
+        reason = regulation_reason(project, card_text)
         if reason:
             if debug:
                 logging.warning("DEBUG проект %s совпал: %s", project.id, reason)
@@ -414,7 +421,8 @@ class Portal:
         if failed:
             raise RuntimeError(f"Не проверено вложений: {failed}")
         if debug:
-            logging.warning("DEBUG проект %s исключён: ключевое слово не найдено", project.id)
+            logging.warning("DEBUG проект %s исключён: нет совпадения разработчика или ключевого слова",
+                            project.id)
         return None
 
 

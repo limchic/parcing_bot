@@ -256,10 +256,12 @@ class Portal:
         '.mud-pagination-next-button, .ant-pagination-next, .p-paginator-next'
     )
 
-    def __init__(self, context, url, max_pages=20):
+    def __init__(self, context, url, max_pages=20, debug_id=""):
         self.context = context
         self.url = url
         self.max_pages = max(1, max_pages)
+        self.debug_id = debug_id
+        self.debug_seen = False
         self.list_page = None
         self.card_page = None
 
@@ -339,11 +341,16 @@ class Portal:
                     warned_order = True
             projects = sorted(projects, key=lambda project: project.published, reverse=True)
             for project in projects:
+                if self.debug_id and project.id == self.debug_id:
+                    self.debug_seen = True
+                    logging.warning("DEBUG проект найден в списке: %s (%s)", project.id, project.url)
                 published = date.fromisoformat(project.published)
                 if published >= since:
                     yield project
             if page_count >= self.max_pages:
                 logging.warning("Достигнут лимит страниц regulation.gov.ru: %d", self.max_pages)
+                if self.debug_id and not self.debug_seen:
+                    logging.warning("DEBUG проект %s не найден в просмотренных страницах", self.debug_id)
                 return
             # При подтверждённой сортировке можно остановиться на старой странице.
             # Если портал нарушил порядок, нужно пройти все страницы: последняя
@@ -359,6 +366,9 @@ class Portal:
         response = await self.card_page.goto(project.url, wait_until="domcontentloaded")
         if response is None or not response.ok:
             raise RuntimeError(f"Карточка недоступна (HTTP {response.status if response else '?'})")
+        debug = self.debug_id and project.id == self.debug_id
+        if debug:
+            logging.warning("DEBUG открыта карточка %s: %s", project.id, project.url)
         # Портал иногда разбивает ID или название на несколько DOM-узлов.
         # Достаточно дождаться body, а обязательные поля проверит enrich().
         await self.card_page.locator("body").wait_for(state="attached", timeout=10000)
@@ -368,10 +378,17 @@ class Portal:
         except PlaywrightTimeout:
             pass
         card_text, attachments = enrich(project, await self.card_page.content())
+        if debug:
+            logging.warning("DEBUG поля %s: title=%r developer=%r keywords=%r",
+                            project.id, project.title, project.developer, project.keywords)
         if not MINISTRY.search(project.initiator or project.developer):
+            if debug:
+                logging.warning("DEBUG проект %s исключён: разработчик не входит в фильтр", project.id)
             return None
         reason = evidence(" ".join((project.title, project.keywords))) or evidence(card_text)
         if reason:
+            if debug:
+                logging.warning("DEBUG проект %s совпал: %s", project.id, reason)
             return reason
         failed = 0
         for url, label in attachments.items():
@@ -396,6 +413,8 @@ class Portal:
                 logging.warning("Вложение проекта %s: %s", project.id, type(error).__name__)
         if failed:
             raise RuntimeError(f"Не проверено вложений: {failed}")
+        if debug:
+            logging.warning("DEBUG проект %s исключён: ключевое слово не найдено", project.id)
         return None
 
 
@@ -534,7 +553,9 @@ async def run(args):
             )
             context = await browser.new_context()
             max_pages = int(env("REGULATION_MAX_PAGES", "sources", "20"))
-            portal = Portal(context, env("REGULATION_LIST_URL", "sources") or PORTAL, max_pages)
+            debug_id = env("DEBUG_PROJECT_ID", "debug").strip()
+            portal = Portal(context, env("REGULATION_LIST_URL", "sources") or PORTAL,
+                            max_pages, debug_id)
             async def sender(body):
                 if args.dry_run:
                     print(body, flush=True)

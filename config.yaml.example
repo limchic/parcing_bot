@@ -11,3 +11,5 @@ paths:
 sources:
   DUMA_LIST_URL: "https://sozd.duma.gov.ru/oz?b%5BClassOfTheObjectLawmakingId%5D=1&count_items=50"
   REGULATION_MAX_PAGES: 20
+debug:
+  DEBUG_PROJECT_ID: ""

@@ -386,8 +386,11 @@ class Portal:
         '.mud-pagination-next-button, .ant-pagination-next, .p-paginator-next'
     )
 
-    def __init__(self, context, url, max_pages=20, debug_id="", only_project=""):
+    def __init__(self, context, url, max_pages=20, debug_id="", only_project="",
+                 browser=None, browser_factory=None):
         self.context = context
+        self.browser = browser
+        self.browser_factory = browser_factory
         self.url = url
         self.max_pages = max(1, max_pages)
         self.only_project = only_project
@@ -400,7 +403,7 @@ class Portal:
         markup = await self.list_page.content()
         return parse_listing(markup, self.list_page.url)
 
-    async def recreate_context(self, browser):
+    async def recreate_context(self, browser=None):
         """Release the large listing page before processing project cards.
 
         The regulation portal can leave a Chromium page/context unusable after
@@ -408,14 +411,46 @@ class Portal:
         portal is public and prevents one closed listing page from breaking all
         subsequent card checks.
         """
+        if browser is not None:
+            self.browser = browser
         old_context = self.context
         try:
             await old_context.close()
         except Exception:
             pass
-        self.context = await browser.new_context()
         self.list_page = None
         self.card_page = None
+
+        for attempt in range(2):
+            if self.browser is None or not self.browser.is_connected():
+                if self.browser_factory is None:
+                    raise RuntimeError("Браузер закрыт и его нельзя перезапустить")
+                self.browser = await self.browser_factory()
+            try:
+                self.context = await self.browser.new_context()
+                return
+            except Exception:
+                if attempt:
+                    raise
+                try:
+                    await self.browser.close()
+                except Exception:
+                    pass
+                self.browser = None
+
+    async def new_card_page(self):
+        """Create a card page, rebuilding the browser if Chromium died."""
+        if self.card_page is not None and not self.card_page.is_closed():
+            return self.card_page
+        try:
+            self.card_page = await self.context.new_page()
+        except Exception as error:
+            if "closed" not in str(error).casefold():
+                raise
+            logging.warning("Браузерный контекст закрыт, перезапускаю браузер")
+            await self.recreate_context()
+            self.card_page = await self.context.new_page()
+        return self.card_page
 
     async def ensure_keywords_column(self):
         """Enable the portal's keyword column in the bot's own browser context."""
@@ -613,13 +648,12 @@ class Portal:
         logging.warning("В информации по этапу не найдена ссылка на текст проекта")
 
     async def match(self, project):
-        if self.card_page is None or self.card_page.is_closed():
-            self.card_page = await self.context.new_page()
+        await self.new_card_page()
         debug = self.debug_id and project.id == self.debug_id
         last_error = None
         for attempt in range(5):
             if self.card_page is None or self.card_page.is_closed():
-                self.card_page = await self.context.new_page()
+                await self.new_card_page()
             try:
                 response = await self.card_page.goto(project.url, wait_until="domcontentloaded")
             except Exception as error:
@@ -627,6 +661,7 @@ class Portal:
                     raise
                 self.card_page = None
                 logging.warning("Карточка %s: закрыта вкладка, повторная загрузка", project.id)
+                await self.recreate_context()
                 await asyncio.sleep(min(10, 3 * (attempt + 1)))
                 continue
             if response is None or not response.ok:
@@ -853,16 +888,19 @@ async def run(args):
     store = Store(path, datetime.now(MOSCOW).date() - timedelta(days=args.days - 1))
     try:
         async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch(
-                executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None,
-                args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
-            )
+            async def launch_browser():
+                return await playwright.chromium.launch(
+                    executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None,
+                    args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+                )
+            browser = await launch_browser()
             context = await browser.new_context()
             telegram_request = await playwright.request.new_context()
             max_pages = int(env("REGULATION_MAX_PAGES", "sources", "20"))
             debug_id = env("DEBUG_PROJECT_ID", "debug").strip()
             portal = Portal(context, env("REGULATION_LIST_URL", "sources") or PORTAL,
-                            max_pages, debug_id, args.only_project)
+                            max_pages, debug_id, args.only_project,
+                            browser, launch_browser)
             async def sender(body):
                 if args.dry_run:
                     print(body, flush=True)
@@ -884,7 +922,8 @@ async def run(args):
                     await asyncio.sleep(interval)
             finally:
                 await telegram_request.dispose()
-                await browser.close()
+                if portal.browser is not None:
+                    await portal.browser.close()
     finally:
         store.db.close()
 

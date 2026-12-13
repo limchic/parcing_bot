@@ -484,10 +484,21 @@ class Portal:
             }"""
         )
         if not selected:
-            await option.click()
+            try:
+                await option.click(timeout=10000)
+            except PlaywrightTimeout:
+                logging.warning("Не удалось выбрать колонку ключевых слов; продолжаю без неё")
+                return
         apply = self.list_page.get_by_role("button", name=re.compile(r"применить", re.I)).first
         if await apply.count():
-            await apply.click()
+            try:
+                await apply.click(timeout=10000)
+            except PlaywrightTimeout:
+                try:
+                    await apply.click(force=True, timeout=5000)
+                except PlaywrightTimeout:
+                    logging.warning("Не удалось применить колонку ключевых слов; продолжаю обход")
+                    return
         else:
             logging.warning("В настройках таблицы не найдена кнопка применения")
             return

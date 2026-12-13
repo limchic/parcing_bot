@@ -11,7 +11,7 @@ class FormattingTests(unittest.TestCase):
                                 summary="Проект изменяет порядок предоставления услуги."), "транспорт")
         self.assertIn("Ключевые слова", value)
         self.assertIn("Росприроднадзор", value)
-        self.assertIn("Краткое описание", value)
+        self.assertNotIn("Краткое описание", value)
         self.assertNotIn("Почему проект попал в подборку", value)
         self.assertNotIn("Инициатор:", value)
 

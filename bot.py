@@ -280,9 +280,6 @@ def enrich(project, markup):
                 setattr(project, key, value)
     if history_status := current_history_status(body.get_text("\n", strip=True).splitlines()):
         project.status = history_status
-    project.summary = short_summary(project.summary)
-    if not project.summary:
-        project.summary = summary_section(lines.splitlines())
     if not project.deadline:
         period = re.search(
             r"(?:период|срок)\s+(?:общественного |публичного )?обсуждения"
@@ -377,9 +374,6 @@ def message(project, reason=""):
                   f"Текущий статус: {esc(project.status or 'не указан на портале')}"])
     if project.deadline:
         lines.append(f"Окончание обсуждения: {display_date(project.deadline)}")
-    lines.extend(["", f"📝 <b>Краткое описание:</b>",
-                  esc(project.summary, 1200) if project.summary else
-                  "не удалось извлечь из карточки или текста проекта"])
     lines.extend(["", f'<a href="{html.escape(project.url, quote=True)}">Карточка проекта</a>'])
     return "\n".join(lines)
 
@@ -659,8 +653,6 @@ class Portal:
                     document = await asyncio.to_thread(extract_document, data, url + " " + label)
                     if not document.strip():
                         raise ValueError("В документе нет текстового слоя")
-                    if not project.summary:
-                        project.summary = short_summary(document)
                     if not reason and (document_reason := evidence(document)):
                         reason = document_reason
                 finally:

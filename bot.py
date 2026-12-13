@@ -267,11 +267,12 @@ class Portal:
         '.mud-pagination-next-button, .ant-pagination-next, .p-paginator-next'
     )
 
-    def __init__(self, context, url, max_pages=20, debug_id=""):
+    def __init__(self, context, url, max_pages=20, debug_id="", only_project=""):
         self.context = context
         self.url = url
         self.max_pages = max(1, max_pages)
-        self.debug_id = debug_id
+        self.only_project = only_project
+        self.debug_id = only_project or debug_id
         self.debug_seen = False
         self.list_page = None
         self.card_page = None
@@ -356,6 +357,12 @@ class Portal:
                     self.debug_seen = True
                     logging.warning("DEBUG проект найден в списке: %s (%s)", project.id, project.url)
                 published = date.fromisoformat(project.published)
+                if self.only_project:
+                    if project.id == self.only_project and published >= since:
+                        yield project
+                    if project.id == self.only_project:
+                        return
+                    continue
                 if published >= since:
                     yield project
             if page_count >= self.max_pages:
@@ -571,7 +578,7 @@ async def run(args):
             max_pages = int(env("REGULATION_MAX_PAGES", "sources", "20"))
             debug_id = env("DEBUG_PROJECT_ID", "debug").strip()
             portal = Portal(context, env("REGULATION_LIST_URL", "sources") or PORTAL,
-                            max_pages, debug_id)
+                            max_pages, debug_id, args.only_project)
             async def sender(body):
                 if args.dry_run:
                     print(body, flush=True)
@@ -599,6 +606,8 @@ if __name__ == "__main__":
     parser.add_argument("--once", action="store_true", help="выполнить одну проверку")
     parser.add_argument("--dry-run", action="store_true", help="вывести сообщения без отправки и записи в БД")
     parser.add_argument("--days", type=int, default=1, help="глубина первой проверки в календарных днях")
+    parser.add_argument("--only-project", metavar="ID",
+                        help="обработать и отправить только указанный ID проекта")
     log_path = Path(os.getenv("LOG_PATH", "data/bot.log"))
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",

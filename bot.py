@@ -548,6 +548,26 @@ class Portal:
             previous_date = dates[-1]
             projects = await self.wait_listing(signature)
 
+    async def reveal_stage_information(self):
+        """Open the current stage's information panel when project documents are hidden there."""
+        direct_text = self.card_page.get_by_text(re.compile(r"текст проекта", re.I)).filter(visible=True)
+        if await direct_text.count():
+            return
+        stage_info = self.card_page.get_by_text("Информация по этапу", exact=True).filter(visible=True).last
+        if not await stage_info.count():
+            return
+        try:
+            await stage_info.click()
+        except Exception as error:
+            logging.warning("Не удалось открыть информацию по этапу: %s", type(error).__name__)
+            return
+        try:
+            await self.card_page.get_by_text(re.compile(r"текст проекта|текст проекта нормативного", re.I)).first.wait_for(
+                state="visible", timeout=10000
+            )
+        except PlaywrightTimeout:
+            logging.warning("В информации по этапу не найден текст проекта")
+
     async def match(self, project):
         if self.card_page is None:
             self.card_page = await self.context.new_page()
@@ -576,6 +596,7 @@ class Portal:
             except PlaywrightTimeout:
                 pass
             try:
+                await self.reveal_stage_information()
                 card_text, attachments = enrich(project, await self.card_page.content())
                 break
             except ValueError as error:

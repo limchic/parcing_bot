@@ -46,6 +46,28 @@ class FormattingTests(unittest.TestCase):
         project = parse_listing(markup, "https://regulation.gov.ru/projects/")[0]
         self.assertEqual(project.keywords, "железнодорожный транспорт • пассажирские перевозки")
 
+    def test_listing_uses_explicit_grid_column_indexes(self):
+        markup = """
+        <div role="grid">
+          <div role="row">
+            <div role="columnheader" aria-colindex="1">Наименование</div>
+            <div role="columnheader" aria-colindex="2">Ключевые слова</div>
+            <div role="columnheader" aria-colindex="3">Орган государственной власти</div>
+            <div role="columnheader" aria-colindex="4">ID проекта</div>
+            <div role="columnheader" aria-colindex="5">Дата публикации</div>
+          </div>
+          <div role="row">
+            <div role="gridcell" aria-colindex="1"><a href="/projects/173752/">Проект ФАС</a></div>
+            <div role="gridcell" aria-colindex="2">железнодорожный транспорт</div>
+            <div role="gridcell" aria-colindex="3">ФАС России</div>
+            <div role="gridcell" aria-colindex="4">04/15/12-26/00173752</div>
+            <div role="gridcell" aria-colindex="5">10 декабря 2026</div>
+          </div>
+        </div>
+        """
+        project = parse_listing(markup, "https://regulation.gov.ru/projects/")[0]
+        self.assertEqual(project.keywords, "железнодорожный транспорт")
+
     def test_regulation_matches_railway_topic_without_selected_developer(self):
         project = Project("04/15/12-26/00173752", "Об индексации платы за услуги по использованию инфраструктуры железнодорожного транспорта",
                           "https://example.test/p", "2026-12-10", developer="ФАС России")

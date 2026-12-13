@@ -46,6 +46,7 @@ DOCUMENT_LINK_LABEL = re.compile(
     r"описание проекта|заключение|материал(?:ы|а)?|скачать|файл|документ",
     re.I,
 )
+DOCUMENT_LINK_URL = re.compile(r"file|document|attachment|material|download", re.I)
 ATTACHMENT_LIMIT = 25 * 1024 * 1024
 
 
@@ -85,26 +86,57 @@ def same_origin(base, href):
     return None
 
 
+def column_index(node, fallback):
+    """Return a zero-based grid column index when the portal exposes one."""
+    if node.has_attr("aria-colindex"):
+        try:
+            return max(0, int(node["aria-colindex"]) - 1)
+        except ValueError:
+            pass
+    for attribute in ("data-column-index", "data-colindex"):
+        if node.has_attr(attribute):
+            try:
+                return max(0, int(node[attribute]))
+            except ValueError:
+                pass
+    return fallback
+
+
+def grid_values(nodes):
+    values = [clean(node.get_text(" ", strip=True)) for node in nodes]
+    indexed = {column_index(node, index): value for index, (node, value) in enumerate(zip(nodes, values))}
+    return values, indexed
+
+
 def parse_listing(markup, base):
     soup = BeautifulSoup(markup, "html.parser")
     candidates = []
     for table in soup.select("table, [role=grid], [role=table]"):
-        headers = [clean(cell.get_text(" ", strip=True)).lower()
-                   for cell in table.select("th, [role=columnheader]")]
+        header_nodes = table.select("th, [role=columnheader]")
+        headers, _ = grid_values(header_nodes)
+        headers = [header.lower() for header in headers]
         published_column = next((i for i, label in enumerate(headers)
                                  if label.startswith("дата публ")), None)
+        if published_column is not None:
+            published_column = column_index(header_nodes[published_column], published_column)
         if published_column is None:
             continue
         developer_column = next((i for i, label in enumerate(headers)
                                  if label.startswith(("орган гос", "разработчик"))), None)
+        if developer_column is not None:
+            developer_column = column_index(header_nodes[developer_column], developer_column)
         keywords_column = next((i for i, label in enumerate(headers)
                                 if label.startswith("ключевые слова")), None)
+        if keywords_column is not None:
+            keywords_column = column_index(header_nodes[keywords_column], keywords_column)
         projects = []
         for row in table.select("tr, [role=row]"):
             cells = row.select("td, [role=gridcell], [role=cell]")
             if not cells:
                 continue
-            values = [clean(cell.get_text(" ", strip=True)) for cell in cells]
+            values, indexed_values = grid_values(cells)
+            value_at = lambda column: indexed_values.get(
+                column, values[column] if column is not None and column < len(values) else "")
             identifier = PROJECT_ID.search(" ".join(values))
             if not identifier:
                 if len(cells) == 1 and re.search(r"нет данных|ничего не найдено|проектов нет",
@@ -112,11 +144,11 @@ def parse_listing(markup, base):
                     continue
                 logging.warning("Строка списка без ID проекта пропущена")
                 continue
-            if published_column >= len(values):
+            if not value_at(published_column):
                 logging.warning("Строка проекта %s пропущена: нет колонки даты публикации",
                                 identifier[0])
                 continue
-            published = portal_date(values[published_column])
+            published = portal_date(value_at(published_column))
             links = [(same_origin(base, link["href"]), clean(link.get_text(" ", strip=True)))
                      for link in row.select("a[href]")]
             link = next(((url, title) for url, title in links
@@ -129,10 +161,7 @@ def parse_listing(markup, base):
                                 identifier[0])
                 continue
             projects.append(Project(identifier[0], link[1], link[0], published.isoformat(),
-                                    values[developer_column] if developer_column is not None and
-                                    developer_column < len(values) else "",
-                                    values[keywords_column] if keywords_column is not None and
-                                    keywords_column < len(values) else ""))
+                                    value_at(developer_column), value_at(keywords_column)))
         if projects:
             candidates.append(projects)
     if candidates:
@@ -235,7 +264,8 @@ def enrich(project, markup):
                 url.rstrip("/") != project.url.rstrip("/") and (
                     link.has_attr("download") or
                     ATTACHMENT.search(f"{href} {label}") or
-                    DOCUMENT_LINK_LABEL.search(label))):
+                    DOCUMENT_LINK_LABEL.search(label) or
+                    DOCUMENT_LINK_URL.search(href))):
             attachments[url] = label
     for value in (project.developer, project.initiator):
         if value:
@@ -416,7 +446,8 @@ class Portal:
             for project in projects:
                 if self.debug_id and project.id == self.debug_id:
                     self.debug_seen = True
-                    logging.warning("DEBUG проект найден в списке: %s (%s)", project.id, project.url)
+                    logging.warning("DEBUG проект найден в списке: %s (%s), developer=%r keywords=%r",
+                                    project.id, project.url, project.developer, project.keywords)
                 published = date.fromisoformat(project.published)
                 if self.only_project:
                     if project.id == self.only_project and published >= since:

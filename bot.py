@@ -381,21 +381,31 @@ class Portal:
     async def match(self, project):
         if self.card_page is None:
             self.card_page = await self.context.new_page()
-        response = await self.card_page.goto(project.url, wait_until="domcontentloaded")
-        if response is None or not response.ok:
-            raise RuntimeError(f"Карточка недоступна (HTTP {response.status if response else '?'})")
         debug = self.debug_id and project.id == self.debug_id
-        if debug:
-            logging.warning("DEBUG открыта карточка %s: %s", project.id, project.url)
-        # Портал иногда разбивает ID или название на несколько DOM-узлов.
-        # Достаточно дождаться body, а обязательные поля проверит enrich().
-        await self.card_page.locator("body").wait_for(state="attached", timeout=10000)
-        # Allow dynamically loaded fields and document links to finish rendering.
-        try:
-            await self.card_page.wait_for_load_state("networkidle", timeout=5000)
-        except PlaywrightTimeout:
-            pass
-        card_text, attachments = enrich(project, await self.card_page.content())
+        last_error = None
+        for attempt in range(3):
+            response = await self.card_page.goto(project.url, wait_until="domcontentloaded")
+            if response is None or not response.ok:
+                raise RuntimeError(f"Карточка недоступна (HTTP {response.status if response else '?'})")
+            if debug:
+                logging.warning("DEBUG открыта карточка %s: попытка %d", project.id, attempt + 1)
+            # Портал иногда отдаёт неполную динамическую страницу с первого раза.
+            await self.card_page.locator("body").wait_for(state="attached", timeout=10000)
+            try:
+                await self.card_page.wait_for_load_state("networkidle", timeout=5000)
+            except PlaywrightTimeout:
+                pass
+            try:
+                card_text, attachments = enrich(project, await self.card_page.content())
+                break
+            except ValueError as error:
+                last_error = error
+                if attempt == 2:
+                    raise
+                logging.warning("Карточка %s: повторная загрузка (%s)", project.id, error)
+                await asyncio.sleep(2)
+        else:
+            raise last_error
         if debug:
             logging.warning("DEBUG поля %s: title=%r developer=%r keywords=%r",
                             project.id, project.title, project.developer, project.keywords)

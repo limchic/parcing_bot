@@ -47,6 +47,11 @@ DOCUMENT_LINK_LABEL = re.compile(
     re.I,
 )
 DOCUMENT_LINK_URL = re.compile(r"file|document|attachment|material|download", re.I)
+SUMMARY_HEADING = re.compile(
+    r"краткое содержание(?: проекта)?|аннотация|суть проекта|описание проекта|"
+    r"обоснование необходимости|цели и задачи|предмет регулирования",
+    re.I,
+)
 ATTACHMENT_LIMIT = 25 * 1024 * 1024
 
 
@@ -224,6 +229,26 @@ def short_summary(text, limit=700):
     return result[:limit].rstrip() + ("…" if len(result) > limit else "")
 
 
+def summary_section(lines):
+    stop = re.compile(
+        r"история движения проекта|текущие этапы|ключевые слова?|разработчик|"
+        r"инициатор|текущий статус|документы|общественное обсуждение",
+        re.I,
+    )
+    for index, line in enumerate(lines):
+        if not SUMMARY_HEADING.fullmatch(clean(line)):
+            continue
+        content = []
+        for candidate in lines[index + 1:index + 16]:
+            candidate = clean(candidate)
+            if not candidate or stop.fullmatch(candidate):
+                break
+            content.append(candidate)
+        if content:
+            return short_summary(" ".join(content))
+    return ""
+
+
 def keyword_items(value):
     return [item for item in (clean(part).lstrip("•·▪- ")
                               for part in re.split(r"[•·▪;|]+", value or "")) if item]
@@ -249,6 +274,8 @@ def enrich(project, markup):
     if history_status := current_history_status(body.get_text("\n", strip=True).splitlines()):
         project.status = history_status
     project.summary = short_summary(project.summary)
+    if not project.summary:
+        project.summary = summary_section(lines.splitlines())
     if not project.deadline:
         period = re.search(
             r"(?:период|срок)\s+(?:общественного |публичного )?обсуждения"
@@ -256,8 +283,8 @@ def enrich(project, markup):
         if period and (end := portal_date(period[1])):
             project.deadline = end.isoformat()
     attachments = {}
-    for link in body.select("a[href]"):
-        href = link["href"]
+    for link in body.select("a[href], [role=link][href], [data-href], [data-url]"):
+        href = link.get("href") or link.get("data-href") or link.get("data-url")
         label = clean(link.get_text(" ", strip=True)) or link.get("title", "")
         url = same_origin(project.url, href)
         if (url and href and not href.startswith("#") and

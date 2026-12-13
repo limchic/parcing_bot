@@ -1,6 +1,6 @@
 import unittest
 
-from bot import Project, current_history_status, message, parse_listing, regulation_reason
+from bot import Project, current_history_status, message, parse_listing, regulation_reason, summary_section
 from duma import Event, Keywords, Bill, notice
 
 
@@ -85,6 +85,13 @@ class FormattingTests(unittest.TestCase):
                  "Иванова", "Этап", "Общественные обсуждения текста проекта"]
         self.assertEqual(current_history_status(lines),
                          "Идёт независимая антикоррупционная экспертиза")
+
+    def test_summary_section_extracts_portal_description(self):
+        self.assertEqual(
+            summary_section(["Суть проекта", "Проект меняет порядок расчёта платы.",
+                             "Разработчик", "ФАС России"]),
+            "Проект меняет порядок расчёта платы.",
+        )
 
 
 if __name__ == "__main__":

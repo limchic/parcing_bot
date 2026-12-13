@@ -548,25 +548,48 @@ class Portal:
             previous_date = dates[-1]
             projects = await self.wait_listing(signature)
 
-    async def reveal_stage_information(self):
+    async def reveal_stage_information(self, project, debug=False):
         """Open the current stage's information panel when project documents are hidden there."""
-        direct_text = self.card_page.get_by_text(re.compile(r"текст проекта", re.I)).filter(visible=True)
-        if await direct_text.count():
+        def document_links(markup):
+            soup = BeautifulSoup(markup, "html.parser")
+            links = []
+            for node in soup.select("a[href], [role=link][href], [data-href], [data-url]"):
+                href = node.get("href") or node.get("data-href") or node.get("data-url") or ""
+                label = clean(node.get_text(" ", strip=True)) or node.get("title", "")
+                url = same_origin(project.url, href)
+                if url and (ATTACHMENT.search(f"{href} {label}") or
+                            DOCUMENT_LINK_LABEL.search(label) or DOCUMENT_LINK_URL.search(href)):
+                    links.append(url)
+            return links
+
+        links = document_links(await self.card_page.content())
+        if debug:
+            logging.warning("DEBUG ссылки на документы до открытия этапа: %d", len(links))
+        if links:
             return
-        stage_info = self.card_page.get_by_text("Информация по этапу", exact=True).filter(visible=True).last
+        stage_info = self.card_page.get_by_text(
+            re.compile(r"^\s*Информация\s+по\s+этапу\s*$", re.I)
+        ).filter(visible=True).last
         if not await stage_info.count():
+            if debug:
+                logging.warning("DEBUG кнопка информации по этапу не найдена")
             return
         try:
             await stage_info.click()
         except Exception as error:
-            logging.warning("Не удалось открыть информацию по этапу: %s", type(error).__name__)
-            return
-        try:
-            await self.card_page.get_by_text(re.compile(r"текст проекта|текст проекта нормативного", re.I)).first.wait_for(
-                state="visible", timeout=10000
-            )
-        except PlaywrightTimeout:
-            logging.warning("В информации по этапу не найден текст проекта")
+            try:
+                await stage_info.click(force=True)
+            except Exception:
+                logging.warning("Не удалось открыть информацию по этапу: %s", type(error).__name__)
+                return
+        for _ in range(15):
+            links = document_links(await self.card_page.content())
+            if links:
+                if debug:
+                    logging.warning("DEBUG ссылки на документы после открытия этапа: %d", len(links))
+                return
+            await asyncio.sleep(1)
+        logging.warning("В информации по этапу не найдена ссылка на текст проекта")
 
     async def match(self, project):
         if self.card_page is None:
@@ -596,7 +619,7 @@ class Portal:
             except PlaywrightTimeout:
                 pass
             try:
-                await self.reveal_stage_information()
+                await self.reveal_stage_information(project, debug)
                 card_text, attachments = enrich(project, await self.card_page.content())
                 break
             except ValueError as error:

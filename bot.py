@@ -544,7 +544,7 @@ class Portal:
                         const text = document.body?.innerText || '';
                         return text.includes(identifier) || text.includes(title);
                     }""",
-                    [project.id, project.title], timeout=15000,
+                    arg=[project.id, project.title], timeout=15000,
                 )
             except PlaywrightTimeout:
                 pass

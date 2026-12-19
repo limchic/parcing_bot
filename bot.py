@@ -734,9 +734,28 @@ class Portal:
         return True
 
     async def scan(self, since):
-        if self.list_page is None:
+        if self.list_page is None or self.list_page.is_closed():
             self.list_page = await self.context.new_page()
-        response = await self.list_page.goto(self.url, wait_until="domcontentloaded")
+        response = None
+        last_error = None
+        for attempt in range(3):
+            try:
+                response = await self.list_page.goto(
+                    self.url, wait_until="domcontentloaded", timeout=60_000
+                )
+                break
+            except PlaywrightTimeout as error:
+                last_error = error
+                logging.warning(
+                    "Список regulation.gov.ru: таймаут загрузки, попытка %d/3",
+                    attempt + 1,
+                )
+                if attempt < 2:
+                    await asyncio.sleep(5 * (attempt + 1))
+        else:
+            raise RuntimeError(
+                "Список regulation.gov.ru не загрузился за 3 попытки"
+            ) from last_error
         if response is None or not response.ok:
             raise RuntimeError(f"Список проектов недоступен (HTTP {response.status if response else '?'})")
         projects = await self.wait_listing()

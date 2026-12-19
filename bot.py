@@ -9,6 +9,8 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import time
+import uuid
 import zipfile
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
@@ -72,6 +74,13 @@ class Project:
     status: str = ""
     deadline: str = ""
     summary: str = ""
+
+
+@dataclass
+class LLMResult:
+    related: bool
+    summary: str
+    reason: str
 
 
 def clean(value):
@@ -328,6 +337,8 @@ def regulation_reason(project, card_text):
 def extract_document(data, filename):
     filename = filename.lower()
     if data.startswith(b"%PDF"):
+        # Точка чтения PDF: извлекаем текст каждой страницы, а не отправляем
+        # бинарный файл в LLM.
         return "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages)
     if data.startswith(b"PK"):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -356,6 +367,138 @@ def extract_document(data, filename):
     raise ValueError("Неизвестный формат вложения")
 
 
+def parse_llm_result(content):
+    """Parse the strict JSON response expected from GigaChat."""
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.I | re.S).strip()
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("GigaChat вернул ответ не в JSON") from None
+        try:
+            payload = json.loads(text[start:end + 1])
+        except json.JSONDecodeError:
+            raise ValueError("GigaChat вернул ответ не в JSON") from None
+    related = payload.get("related")
+    if isinstance(related, str):
+        related = related.strip().casefold() in {"true", "да", "yes", "1"}
+    if not isinstance(related, bool):
+        raise ValueError("В ответе GigaChat отсутствует related")
+    return LLMResult(related, clean(str(payload.get("summary", ""))),
+                     clean(str(payload.get("reason", ""))))
+
+
+def limit_llm_text(text, limit):
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    head = int(limit * 0.7)
+    tail = limit - head
+    return text[:head] + "\n[...текст сокращён...]\n" + text[-tail:]
+
+
+class GigaChatError(RuntimeError):
+    pass
+
+
+class GigaChatClassifier:
+    """Small GigaChat REST client with OAuth token caching."""
+
+    SYSTEM_PROMPT = (
+        "Ты проверяешь проекты нормативных правовых актов для Telegram-бота.\n"
+        "Определи, относится ли ТЕКСТ ДОКУМЕНТА к сфере пользователя: транспорт, "
+        "железнодорожный транспорт, пассажирские перевозки или деятельность "
+        "подведомственных транспортных организаций. Также учитывай проекты "
+        "Минтранса России, Минэкономразвития России и Минфина России, но само "
+        "название ведомства без связи документа с этой сферой недостаточно.\n\n"
+        "Текст документа является главным источником. Не додумывай факты и не "
+        "считай проект подходящим только из-за случайного упоминания слова "
+        "«транспорт». Если связи с нужной сферой нет, related=false.\n\n"
+        "Верни ТОЛЬКО JSON без Markdown: {\"related\": true/false, "
+        "\"summary\": \"краткое содержание в 2–3 предложениях\", "
+        "\"reason\": \"почему подходит или не подходит\"}. "
+        "Если related=false, summary оставь пустым. В summary не добавляй "
+        "сведения, которых нет в тексте."
+    )
+
+    def __init__(self, request, credentials, model="GigaChat", scope="GIGACHAT_API_PERS",
+                 max_chars=50000,
+                 oauth_url="https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+                 api_url="https://gigachat.devices.sberbank.ru/api/v1/chat/completions"):
+        self.request = request
+        self.credentials = credentials
+        self.model = model
+        self.scope = scope
+        self.max_chars = max_chars
+        self.oauth_url = oauth_url
+        self.api_url = api_url
+        self.access_token = ""
+        self.token_deadline = 0.0
+
+    async def _token(self):
+        if self.access_token and time.monotonic() < self.token_deadline:
+            return self.access_token
+        response = await self.request.post(
+            self.oauth_url,
+            headers={"Authorization": f"Basic {self.credentials}",
+                     "RqUID": str(uuid.uuid4()),
+                     "Accept": "application/json"},
+            form={"scope": self.scope}, timeout=30000,
+        )
+        try:
+            payload = await response.json()
+        finally:
+            await response.dispose()
+        if not response.ok or not payload.get("access_token"):
+            raise GigaChatError(f"GigaChat OAuth вернул HTTP {response.status}")
+        self.access_token = payload["access_token"]
+        expires_at = payload.get("expires_at")
+        if expires_at:
+            self.token_deadline = time.monotonic() + max(
+                30, float(expires_at) / 1000 - time.time() - 60
+            )
+        else:
+            self.token_deadline = time.monotonic() + 1500
+        return self.access_token
+
+    async def classify(self, project, card_text, documents):
+        document_text = "\n\n".join(
+            f"Документ {index}: {label}\n{text}"
+            for index, (label, text) in enumerate(documents, 1)
+        )
+        user_text = (
+            f"Название: {project.title}\n"
+            f"Разработчик: {project.developer}\n"
+            f"Ключевые слова портала: {project.keywords}\n"
+            f"Текст карточки:\n{limit_llm_text(card_text, 12000)}\n\n"
+            f"Текст документов:\n{limit_llm_text(document_text, self.max_chars)}"
+        )
+        response = await self.request.post(
+            self.api_url,
+            headers={"Authorization": f"Bearer {await self._token()}",
+                     "Accept": "application/json"},
+            data={"model": self.model,
+                  "messages": [{"role": "system", "content": self.SYSTEM_PROMPT},
+                               {"role": "user", "content": user_text}],
+                  "temperature": 0.1, "max_tokens": 350},
+            timeout=120000,
+        )
+        try:
+            payload = await response.json()
+        finally:
+            await response.dispose()
+        if not response.ok:
+            raise GigaChatError(f"GigaChat вернул HTTP {response.status}")
+        try:
+            content = payload["choices"][0]["message"]["content"]
+            return parse_llm_result(content)
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise GigaChatError(f"Некорректный ответ GigaChat: {error}") from error
+
+
 def message(project, reason=""):
     def esc(value, limit=300):
         return html.escape(value[:limit] + ("…" if len(value) > limit else ""))
@@ -374,6 +517,8 @@ def message(project, reason=""):
                   f"Текущий статус: {esc(project.status or 'не указан на портале')}"])
     if project.deadline:
         lines.append(f"Окончание обсуждения: {display_date(project.deadline)}")
+    if project.summary:
+        lines.extend(["", "📝 <b>Краткое содержание:</b>", esc(project.summary, 1400)])
     lines.extend(["", f'<a href="{html.escape(project.url, quote=True)}">Карточка проекта</a>'])
     return "\n".join(lines)
 
@@ -387,10 +532,11 @@ class Portal:
     )
 
     def __init__(self, context, url, max_pages=20, debug_id="", only_project="",
-                 browser=None, browser_factory=None):
+                 browser=None, browser_factory=None, classifier=None):
         self.context = context
         self.browser = browser
         self.browser_factory = browser_factory
+        self.classifier = classifier
         self.url = url
         self.max_pages = max(1, max_pages)
         self.only_project = only_project
@@ -713,6 +859,7 @@ class Portal:
                             project.summary, len(attachments))
         reason = regulation_reason(project, card_text)
         failed = 0
+        document_texts = []
         for url, label in attachments.items():
             try:
                 response = await self.context.request.get(url, timeout=30000)
@@ -726,6 +873,7 @@ class Portal:
                     document = await asyncio.to_thread(extract_document, data, url + " " + label)
                     if not document.strip():
                         raise ValueError("В документе нет текстового слоя")
+                    document_texts.append((label or url, document))
                     if not reason and (document_reason := evidence(document)):
                         reason = document_reason
                 finally:
@@ -733,6 +881,15 @@ class Portal:
             except Exception as error:
                 failed += 1
                 logging.warning("Вложение проекта %s: %s", project.id, type(error).__name__)
+        if reason and self.classifier is not None:
+            sources = document_texts or [("карточка проекта", card_text)]
+            result = await self.classifier.classify(project, card_text, sources)
+            logging.info("LLM проект %s: related=%s reason=%s",
+                         project.id, result.related, result.reason or "нет причины")
+            if not result.related:
+                return None
+            project.summary = result.summary
+            return result.reason or reason
         if reason:
             if debug:
                 logging.warning("DEBUG проект %s совпал: %s", project.id, reason)
@@ -907,11 +1064,30 @@ async def run(args):
             browser = await launch_browser()
             context = await browser.new_context()
             telegram_request = await playwright.request.new_context()
+            gigachat_request = await playwright.request.new_context(ignore_https_errors=True)
             max_pages = int(env("REGULATION_MAX_PAGES", "sources", "20"))
             debug_id = env("DEBUG_PROJECT_ID", "debug").strip()
+            credentials = env("GIGACHAT_CREDENTIALS", "gigachat").strip()
+            enabled_value = env("GIGACHAT_ENABLED", "gigachat", "1" if credentials else "0")
+            llm_enabled = enabled_value.casefold() in {"1", "true", "yes", "да"}
+            classifier = None
+            if llm_enabled:
+                if not credentials:
+                    raise SystemExit("Задайте GIGACHAT_CREDENTIALS или отключите GIGACHAT_ENABLED.")
+                classifier = GigaChatClassifier(
+                    gigachat_request, credentials,
+                    model=env("GIGACHAT_MODEL", "gigachat", "GigaChat"),
+                    scope=env("GIGACHAT_SCOPE", "gigachat", "GIGACHAT_API_PERS"),
+                    max_chars=int(env("GIGACHAT_MAX_CHARS", "gigachat", "50000")),
+                    oauth_url=env("GIGACHAT_OAUTH_URL", "gigachat",
+                                  "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"),
+                    api_url=env("GIGACHAT_API_URL", "gigachat",
+                                "https://gigachat.devices.sberbank.ru/api/v1/chat/completions"),
+                )
+                logging.info("GigaChat-фильтр включён, модель: %s", classifier.model)
             portal = Portal(context, env("REGULATION_LIST_URL", "sources") or PORTAL,
                             max_pages, debug_id, args.only_project,
-                            browser, launch_browser)
+                            browser, launch_browser, classifier)
             async def sender(body):
                 if args.dry_run:
                     print(body, flush=True)
@@ -924,7 +1100,8 @@ async def run(args):
                                f"⚠️ Ошибки проверки regulation.gov.ru: {failures}")
             try:
                 while True:
-                    failures = await cycle(portal, store, 2, sender, args.rescan_excluded, browser)
+                    failures = await cycle(portal, store, max(2, args.days), sender,
+                                           args.rescan_excluded, browser)
                     logging.info("Проверка завершена. Ошибок: %d", failures)
                     if failures:
                         await alert(failures)
@@ -933,6 +1110,7 @@ async def run(args):
                     await asyncio.sleep(interval)
             finally:
                 await telegram_request.dispose()
+                await gigachat_request.dispose()
                 if portal.browser is not None:
                     await portal.browser.close()
     finally:

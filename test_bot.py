@@ -1,6 +1,7 @@
 import unittest
 
-from bot import Project, current_history_status, message, parse_listing, regulation_reason, summary_section
+from bot import (Project, current_history_status, message, parse_listing, parse_llm_result,
+                 regulation_reason, summary_section)
 from duma import Event, Keywords, Bill, notice
 
 
@@ -11,7 +12,7 @@ class FormattingTests(unittest.TestCase):
                                 summary="Проект изменяет порядок предоставления услуги."), "транспорт")
         self.assertIn("Ключевые слова", value)
         self.assertIn("Росприроднадзор", value)
-        self.assertNotIn("Краткое описание", value)
+        self.assertIn("Краткое содержание", value)
         self.assertNotIn("Почему проект попал в подборку", value)
         self.assertNotIn("Инициатор:", value)
 
@@ -92,6 +93,14 @@ class FormattingTests(unittest.TestCase):
                              "Разработчик", "ФАС России"]),
             "Проект меняет порядок расчёта платы.",
         )
+
+    def test_gigachat_result_parses_json(self):
+        result = parse_llm_result(
+            '{"related": true, "summary": "Меняет порядок субсидирования.", '
+            '"reason": "Связано с транспортной отраслью."}'
+        )
+        self.assertTrue(result.related)
+        self.assertEqual(result.summary, "Меняет порядок субсидирования.")
 
 
 if __name__ == "__main__":

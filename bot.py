@@ -55,8 +55,10 @@ DOCUMENT_LINK_URL = re.compile(
 )
 DOCUMENT_FILE = re.compile(r"\.(?:docx?|pdf|rtf|txt)(?:$|[?#\s])", re.I)
 PRIMARY_DOCUMENT = re.compile(
-    r"текст\s+проекта|проект\s+(?:приказа|постановления|решения|нормативного|акта)|"
-    r"проект\s+нормативного\s+правового\s+акта",
+    r"текст\s+(?:проекта|нпа|нормативного\s+правового\s+акта)|"
+    r"проект\s+(?:приказа|постановления|решения|нормативного|акта)|"
+    r"проект\s+нормативного\s+правового\s+акта|"
+    r"(?:^|[\s_()])(?:приказ|постановлени|решени)[а-яё]*[\s_(.]",
     re.I,
 )
 AUXILIARY_DOCUMENT = re.compile(
@@ -425,8 +427,10 @@ class GigaChatClassifier:
 
     SYSTEM_PROMPT = (
         "Ты проверяешь проекты нормативных правовых актов для Telegram-бота.\n"
-        "Определи, относится ли ТЕКСТ ДОКУМЕНТА к сфере пользователя: транспорт, "
-        "железнодорожный транспорт, пассажирские перевозки или деятельность "
+        "Определи, относится ли ТЕКСТ ДОКУМЕНТА к сфере пользователя: автомобильный "
+        "и другой транспорт, железнодорожный транспорт, пассажирские перевозки, "
+        "технический осмотр транспортных средств, операторы техосмотра, "
+        "транспортная безопасность, дорожная инфраструктура или деятельность "
         "подведомственных транспортных организаций. Также учитывай проекты "
         "Минтранса России, Минэкономразвития России и Минфина России, но само "
         "название ведомства без связи документа с этой сферой недостаточно.\n\n"
@@ -792,13 +796,16 @@ class Portal:
                 url = same_origin(project.url, href)
                 if url and (DOCUMENT_FILE.search(f"{href} {label}") or
                             DOCUMENT_LINK_LABEL.search(label) or DOCUMENT_LINK_URL.search(href)):
-                    links.append(url)
+                    links.append((url, label))
             return links
 
         links = document_links(await self.card_page.content())
+        primary_links = [(url, label) for url, label in links
+                         if is_primary_document(label, url)]
         if debug:
-            logging.warning("DEBUG ссылки на документы до открытия этапа: %d", len(links))
-        if links:
+            logging.warning("DEBUG ссылки на документы до открытия этапа: %d, основных: %d",
+                            len(links), len(primary_links))
+        if primary_links:
             return
         stage_info = self.card_page.get_by_text(
             re.compile(r"^\s*Информация\s+по\s+этапу\s*$", re.I)
@@ -817,9 +824,12 @@ class Portal:
                 return
         for _ in range(15):
             links = document_links(await self.card_page.content())
-            if links:
+            primary_links = [(url, label) for url, label in links
+                             if is_primary_document(label, url)]
+            if primary_links:
                 if debug:
-                    logging.warning("DEBUG ссылки на документы после открытия этапа: %d", len(links))
+                    logging.warning("DEBUG ссылки на документы после открытия этапа: %d, основных: %d",
+                                    len(links), len(primary_links))
                 return
             await asyncio.sleep(1)
         logging.warning("В информации по этапу не найдена ссылка на текст проекта")
@@ -881,6 +891,7 @@ class Portal:
         failed = 0
         document_texts = []
         llm_documents = []
+        fallback_documents = []
         for url, label in attachments.items():
             try:
                 response = await self.context.request.get(url, timeout=30000)
@@ -897,6 +908,8 @@ class Portal:
                     document_texts.append((label or url, document))
                     if is_primary_document(label, url):
                         llm_documents.append((label or url, document))
+                    elif not AUXILIARY_DOCUMENT.search(f"{label} {url}"):
+                        fallback_documents.append((label or url, document))
                     if not reason and (document_reason := evidence(document)):
                         reason = document_reason
                 finally:
@@ -905,7 +918,7 @@ class Portal:
                 failed += 1
                 logging.warning("Вложение проекта %s: %s", project.id, type(error).__name__)
         if reason and self.classifier is not None:
-            sources = llm_documents or [("карточка проекта", card_text)]
+            sources = llm_documents or fallback_documents or [("карточка проекта", card_text)]
             logging.info("LLM документы %s: %s", project.id,
                          ", ".join(label for label, _ in sources))
             result = await self.classifier.classify(project, card_text, sources)

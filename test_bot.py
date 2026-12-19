@@ -104,6 +104,7 @@ class FormattingTests(unittest.TestCase):
 
     def test_primary_document_ignores_service_file(self):
         self.assertTrue(is_primary_document("1_Проект приказа.docx"))
+        self.assertTrue(is_primary_document("Текст приказа Минтранса.pdf"))
         self.assertFalse(is_primary_document("Информация о порядке размещения проекта.pdf"))
 
 

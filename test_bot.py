@@ -1,7 +1,7 @@
 import unittest
 
-from bot import (Project, current_history_status, message, parse_listing, parse_llm_result,
-                 regulation_reason, summary_section)
+from bot import (Project, current_history_status, is_primary_document, message,
+                 parse_listing, parse_llm_result, regulation_reason, summary_section)
 from duma import Event, Keywords, Bill, notice
 
 
@@ -101,6 +101,10 @@ class FormattingTests(unittest.TestCase):
         )
         self.assertTrue(result.related)
         self.assertEqual(result.summary, "Меняет порядок субсидирования.")
+
+    def test_primary_document_ignores_service_file(self):
+        self.assertTrue(is_primary_document("1_Проект приказа.docx"))
+        self.assertFalse(is_primary_document("Информация о порядке размещения проекта.pdf"))
 
 
 if __name__ == "__main__":

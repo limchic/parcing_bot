@@ -54,6 +54,16 @@ DOCUMENT_LINK_URL = re.compile(
     re.I,
 )
 DOCUMENT_FILE = re.compile(r"\.(?:docx?|pdf|rtf|txt)(?:$|[?#\s])", re.I)
+PRIMARY_DOCUMENT = re.compile(
+    r"текст\s+проекта|проект\s+(?:приказа|постановления|решения|нормативного|акта)|"
+    r"проект\s+нормативного\s+правового\s+акта",
+    re.I,
+)
+AUXILIARY_DOCUMENT = re.compile(
+    r"пояснительн|аннотац|уведомлен|информаци(?:я|онн)|заключени|обоснован|"
+    r"отчет|результат|порядок\s+размещени|общественн(?:ое|ых)\s+обсужден",
+    re.I,
+)
 SUMMARY_HEADING = re.compile(
     r"краткое содержание(?: проекта)?|аннотация|суть проекта|описание проекта|"
     r"обоснование необходимости|цели и задачи|предмет регулирования",
@@ -268,6 +278,12 @@ def keyword_items(value):
                               for part in re.split(r"[•·▪;|]+", value or "")) if item]
 
 
+def is_primary_document(label, url=""):
+    """Prefer the actual draft over explanatory and portal-service files."""
+    value = f"{label} {url}"
+    return bool(PRIMARY_DOCUMENT.search(value)) and not bool(AUXILIARY_DOCUMENT.search(value))
+
+
 def enrich(project, markup):
     soup = BeautifulSoup(markup, "html.parser")
     # Диалог «Информация по этапу» обычно добавляется рядом с main, а не внутрь
@@ -417,6 +433,10 @@ class GigaChatClassifier:
         "Текст документа является главным источником. Не додумывай факты и не "
         "считай проект подходящим только из-за случайного упоминания слова "
         "«транспорт». Если связи с нужной сферой нет, related=false.\n\n"
+        "Служебные файлы портала, уведомления, пояснительные записки и описания "
+        "процедуры не являются текстом проекта. Если основной текст не найден, "
+        "ориентируйся на название, разработчика и ключевые слова карточки и не "
+        "делай отрицательный вывод только по служебному файлу.\n\n"
         "Верни ТОЛЬКО JSON без Markdown: {\"related\": true/false, "
         "\"summary\": \"краткое содержание в 2–3 предложениях\", "
         "\"reason\": \"почему подходит или не подходит\"}. "
@@ -860,6 +880,7 @@ class Portal:
         reason = regulation_reason(project, card_text)
         failed = 0
         document_texts = []
+        llm_documents = []
         for url, label in attachments.items():
             try:
                 response = await self.context.request.get(url, timeout=30000)
@@ -874,6 +895,8 @@ class Portal:
                     if not document.strip():
                         raise ValueError("В документе нет текстового слоя")
                     document_texts.append((label or url, document))
+                    if is_primary_document(label, url):
+                        llm_documents.append((label or url, document))
                     if not reason and (document_reason := evidence(document)):
                         reason = document_reason
                 finally:
@@ -882,7 +905,9 @@ class Portal:
                 failed += 1
                 logging.warning("Вложение проекта %s: %s", project.id, type(error).__name__)
         if reason and self.classifier is not None:
-            sources = document_texts or [("карточка проекта", card_text)]
+            sources = llm_documents or [("карточка проекта", card_text)]
+            logging.info("LLM документы %s: %s", project.id,
+                         ", ".join(label for label, _ in sources))
             result = await self.classifier.classify(project, card_text, sources)
             logging.info("LLM проект %s: related=%s reason=%s",
                          project.id, result.related, result.reason or "нет причины")
